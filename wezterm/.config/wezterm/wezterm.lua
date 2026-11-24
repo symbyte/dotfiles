@@ -22,8 +22,44 @@ else
 end
 config.font_size = 8.0
 
+local active_tab = wezterm.color.get_builtin_schemes()[config.color_scheme].tab_bar.active_tab
+local bell_bg, bell_fg = "#e5b567", "#1e1e1e"
+local bell_icon = wezterm.nerdfonts.md_bell
+local bell_times = {}
+
+wezterm.on("bell", function(window, pane)
+  bell_times[pane:pane_id()] = os.time()
+end)
+
+wezterm.on("update-status", function(window, pane)
+  local id = pane:pane_id()
+  -- Keep foreground bells visible briefly; background bells wait for focus.
+  if window:is_focused() and bell_times[id] and os.time() - bell_times[id] >= 3 then
+    bell_times[id] = nil
+  end
+end)
+
 -- Tab title shows current directory name of first pane
 wezterm.on("format-tab-title", function(tab)
+  for _, pane in ipairs(tab.panes) do
+    if bell_times[pane.pane_id] then
+      local title = (tab.tab_index + 1) .. ": " .. (tab.tab_title ~= "" and tab.tab_title or tab.active_pane.title)
+      local cells = {
+        { Background = { Color = bell_bg } },
+        { Foreground = { Color = bell_fg } },
+        { Attribute = { Intensity = "Bold" } },
+        { Text = " " .. bell_icon .. " " },
+      }
+      -- A ringing active tab keeps the amber bell cap but shows its title in active-tab colors.
+      if tab.is_active then
+        table.insert(cells, { Background = { Color = active_tab.bg_color } })
+        table.insert(cells, { Foreground = { Color = active_tab.fg_color } })
+        title = " " .. title
+      end
+      table.insert(cells, { Text = title .. " " })
+      return cells
+    end
+  end
   local pane = tab.active_pane
   local cwd = pane.current_working_dir
   if cwd then
@@ -68,9 +104,9 @@ config.window_padding = {
 }
 
 -- Tab bar styling
-config.use_fancy_tab_bar = false -- Fancy tab bar breaks hide_tab_bar_if_only_one_tab on Windows
+config.use_fancy_tab_bar = false
 config.tab_bar_at_bottom = false
-config.hide_tab_bar_if_only_one_tab = true
+config.hide_tab_bar_if_only_one_tab = false
 
 -- macOS specific
 config.macos_window_background_blur = 0
@@ -83,6 +119,16 @@ config.scrollback_lines = 100000
 
 -- No audio bell
 config.audible_bell = "Disabled"
+
+-- Briefly highlight the ringing pane as well as its tab.
+config.visual_bell = {
+  fade_in_duration_ms = 100,
+  fade_out_duration_ms = 500,
+  fade_in_function = "EaseIn",
+  fade_out_function = "EaseOut",
+  target = "BackgroundColor",
+}
+config.colors = { visual_bell = "#66512c" }
 
 -- Window state persistence (matching Ghostty's window-save-state = always)
 config.window_close_confirmation = "NeverPrompt"

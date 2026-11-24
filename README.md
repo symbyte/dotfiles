@@ -98,6 +98,14 @@ file selects the installed WSL distribution and GPU. Other device-specific paths
 and preferences are preserved rather than guessed; review them when moving to a
 different machine.
 
+Both WezTerm configs keep the tab bar visible and highlight ringing tabs in amber
+with a bell icon. A ringing active tab keeps the amber bell cap and shows its title
+in active-tab colors. Alerts remain until the ringing pane is focused, with a
+minimum visibility of about three seconds; another bell restarts that interval.
+The pane also flashes amber briefly. Existing sound settings are unchanged.
+Test with `printf '\a'`, or `sleep 3; printf '\a'` before switching to another tab.
+Reloading the config clears pending tab alerts.
+
 ## Deliberately local data
 
 Do not collect credentials, OAuth hosts, private keys, database query history,

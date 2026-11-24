@@ -1,6 +1,46 @@
 local wezterm = require 'wezterm'
 local act = wezterm.action
 
+local active_tab = { bg_color = '#3a3d41', fg_color = '#ffffff' }
+local bell_bg, bell_fg = '#e5b567', '#1e1e1e'
+local bell_icon = wezterm.nerdfonts.md_bell
+
+local bell_times = {}
+
+wezterm.on('bell', function(window, pane)
+  bell_times[pane:pane_id()] = os.time()
+end)
+
+wezterm.on('update-status', function(window, pane)
+  local id = pane:pane_id()
+  -- Keep foreground bells visible briefly; background bells wait for focus.
+  if window:is_focused() and bell_times[id] and os.time() - bell_times[id] >= 3 then
+    bell_times[id] = nil
+  end
+end)
+
+wezterm.on('format-tab-title', function(tab)
+  for _, pane in ipairs(tab.panes) do
+    if bell_times[pane.pane_id] then
+      local title = (tab.tab_index + 1) .. ': ' .. (tab.tab_title ~= '' and tab.tab_title or tab.active_pane.title)
+      local cells = {
+        { Background = { Color = bell_bg } },
+        { Foreground = { Color = bell_fg } },
+        { Attribute = { Intensity = 'Bold' } },
+        { Text = ' ' .. bell_icon .. ' ' },
+      }
+      -- A ringing active tab keeps the amber bell cap but shows its title in active-tab colors.
+      if tab.is_active then
+        table.insert(cells, { Background = { Color = active_tab.bg_color } })
+        table.insert(cells, { Foreground = { Color = active_tab.fg_color } })
+        title = ' ' .. title
+      end
+      table.insert(cells, { Text = title .. ' ' })
+      return cells
+    end
+  end
+end)
+
 return {
   default_domain = 'WSL:Ubuntu',
   -- Use hardware Vulkan: avoids NVIDIA's OpenGL sleep crash without CPU rendering.
@@ -19,7 +59,16 @@ return {
 
   use_fancy_tab_bar = false,
   tab_bar_at_bottom = true,
-  hide_tab_bar_if_only_one_tab = true,
+  hide_tab_bar_if_only_one_tab = false,
+
+  -- Briefly highlight the ringing pane as well as its tab.
+  visual_bell = {
+    fade_in_duration_ms = 100,
+    fade_out_duration_ms = 500,
+    fade_in_function = 'EaseIn',
+    fade_out_function = 'EaseOut',
+    target = 'BackgroundColor',
+  },
 
   keys = {
     { key = 'h', mods = 'CTRL|SHIFT', action = act.ActivatePaneDirection('Left') },
@@ -77,6 +126,7 @@ return {
     cursor_fg = '#1e1e1e',
     cursor_border = '#ffffff',
     split = '#414140',
+    visual_bell = '#66512c',
     ansi = {
       '#000000', '#f14c4c', '#23d18b', '#f5f543',
       '#3b8eea', '#d670d6', '#29b8db', '#e5e5e5',
@@ -87,7 +137,7 @@ return {
     },
     tab_bar = {
       background = '#1e1e1e',
-      active_tab = { bg_color = '#3a3d41', fg_color = '#ffffff' },
+      active_tab = active_tab,
       inactive_tab = { bg_color = '#1e1e1e', fg_color = '#858485' },
       inactive_tab_hover = { bg_color = '#3a3d41', fg_color = '#cccccc' },
       new_tab = { bg_color = '#1e1e1e', fg_color = '#858485' },
