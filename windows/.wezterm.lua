@@ -7,6 +7,66 @@ local bell_icon = wezterm.nerdfonts.md_bell
 
 local bell_times = {}
 
+local wsl_distro = 'Ubuntu'
+-- WezTerm runs on Windows, so read the distro's /proc through its 9P share.
+local meminfo_path = '\\\\wsl.localhost\\' .. wsl_distro .. '\\proc\\meminfo'
+local memory_refresh_seconds = 5
+-- Below this share of total RAM available, the RAM meter turns amber.
+local low_memory_fraction = 0.10
+local status_fg = '#858485'
+local bar_track = '#3a3d41'
+local bar_cells = 10
+local partial_blocks = { '▏', '▎', '▍', '▌', '▋', '▊', '▉' }
+local memory_status = { read_at = 0, cells = '' }
+
+local function gib(kb)
+  return string.format('%.1f', kb / 1048576)
+end
+
+-- Eighth-cell blocks give the short bar 80 steps of resolution.
+local function bar(fraction)
+  local eighths = math.max(0, math.min(bar_cells * 8, math.floor(fraction * bar_cells * 8 + 0.5)))
+  local full, rest = eighths // 8, eighths % 8
+  local partial = rest > 0 and partial_blocks[rest] or ''
+  return string.rep('█', full) .. partial .. string.rep(' ', bar_cells - full - (rest > 0 and 1 or 0))
+end
+
+local function meter(label, used_kb, total_kb, color)
+  local fraction = total_kb > 0 and used_kb / total_kb or 0
+  return {
+    { Foreground = { Color = color } },
+    { Text = ' ' .. label .. ' ' },
+    { Background = { Color = bar_track } },
+    { Text = bar(fraction) },
+    'ResetAttributes',
+    { Foreground = { Color = color } },
+    { Text = string.format(' %s/%sG ', gib(used_kb), gib(total_kb)) },
+  }
+end
+
+local function wsl_memory_cells()
+  local file = io.open(meminfo_path, 'r')
+  if not file then
+    return ''
+  end
+  local meminfo = file:read('a')
+  file:close()
+
+  local kb = {}
+  for key, value in meminfo:gmatch('(%w+):%s+(%d+) kB') do
+    kb[key] = tonumber(value)
+  end
+  if not (kb.MemAvailable and kb.MemTotal and kb.SwapFree and kb.SwapTotal) then
+    return ''
+  end
+
+  local ram_color = kb.MemAvailable < kb.MemTotal * low_memory_fraction and bell_bg or status_fg
+  local cells = meter('RAM', kb.MemTotal - kb.MemAvailable, kb.MemTotal, ram_color)
+  local swap = meter('Swap', kb.SwapTotal - kb.SwapFree, kb.SwapTotal, status_fg)
+  table.move(swap, 1, #swap, #cells + 1, cells)
+  return wezterm.format(cells)
+end
+
 wezterm.on('bell', function(window, pane)
   bell_times[pane:pane_id()] = os.time()
 end)
@@ -17,6 +77,13 @@ wezterm.on('update-status', function(window, pane)
   if window:is_focused() and bell_times[id] and os.time() - bell_times[id] >= 3 then
     bell_times[id] = nil
   end
+
+  -- update-status fires every second per window; /proc reads cross the 9P share.
+  local now = os.time()
+  if now - memory_status.read_at >= memory_refresh_seconds then
+    memory_status = { read_at = now, cells = wsl_memory_cells() }
+  end
+  window:set_right_status(memory_status.cells)
 end)
 
 wezterm.on('format-tab-title', function(tab)
@@ -42,7 +109,7 @@ wezterm.on('format-tab-title', function(tab)
 end)
 
 return {
-  default_domain = 'WSL:Ubuntu',
+  default_domain = 'WSL:' .. wsl_distro,
   -- Use hardware Vulkan: avoids NVIDIA's OpenGL sleep crash without CPU rendering.
   front_end = 'WebGpu',
   webgpu_preferred_adapter = {

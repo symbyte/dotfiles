@@ -106,6 +106,11 @@ The pane also flashes amber briefly. Existing sound settings are unchanged.
 Test with `printf '\a'`, or `sleep 3; printf '\a'` before switching to another tab.
 Reloading the config clears pending tab alerts.
 
+The Windows WezTerm tab bar (at the bottom) also shows WSL memory on the right as
+usage bars with used/total figures: RAM in use (`MemTotal - MemAvailable`) and swap
+in use, read from the distro's `/proc/meminfo` through `\\wsl.localhost` every five
+seconds. The RAM meter turns amber when less than 10% of RAM is available.
+
 ## Deliberately local data
 
 Do not collect credentials, OAuth hosts, private keys, database query history,
