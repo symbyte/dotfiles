@@ -128,6 +128,30 @@ async def transcript(session_id, budget=60000):
     return {"text": result["text"], "omitted": result["omitted"], "turns": result["turns"]}
 
 
+async def failed_steps(session_id, limit=60):
+    """Failed tool calls in order (the last `limit`), with the user turn each followed.
+
+    A budgeted transcript drops tool results first, which hides exactly the failures
+    an agent worked around; a scorer checks these against the final report.
+    """
+    records = await archive.messages(session_id, kinds=["user", "call", "result"], limit=10000, silent=True)
+    calls, turn, steps = {}, 0, []
+    for record in records:
+        if record["kind"] == "user":
+            turn += 1
+        elif record["kind"] == "call":
+            calls[record["callId"]] = record
+        elif record["isError"]:
+            call = calls.get(record["callId"]) or {}
+            steps.append({
+                "turn": turn,
+                "tool": record["tool"] or call.get("tool"),
+                "args": json.dumps(call.get("args"), default=str, ensure_ascii=False)[:300],
+                "error": (record["text"] or "")[:300],
+            })
+    return {"count": len(steps), "steps": steps[-limit:]}
+
+
 def rules_at(when):
     """The dotfiles commit of the global AGENTS.md in effect at `when` (ISO time)."""
     sha = subprocess.run(

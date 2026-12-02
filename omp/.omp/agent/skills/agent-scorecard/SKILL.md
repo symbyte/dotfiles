@@ -13,7 +13,7 @@ Load the helper first, in a Python eval cell:
 %load ~/.omp/agent/skills/agent-scorecard/scorecard.py
 ```
 
-It defines `candidates`, `transcript`, `facts`, `rules_at`, `save`, `unconsumed`, `consume`, `trend`. Records live in `~/.omp/agent/scorecard/scores/<session-id>.json`. Never copy transcripts, records, or quotes from them into `~/dotfiles`: that repository is public. Never send them anywhere outside this machine and the model provider.
+It defines `candidates`, `transcript`, `failed_steps`, `facts`, `rules_at`, `save`, `unconsumed`, `consume`, `trend`. Records live in `~/.omp/agent/scorecard/scores/<session-id>.json`. Never copy transcripts, records, or quotes from them into `~/dotfiles`: that repository is public. Never send them anywhere outside this machine and the model provider.
 
 ## Score
 
@@ -23,6 +23,7 @@ Inputs: `project` (a session's working directory, or `"*"` for all), `since`, `m
 2. Read the four rubrics in `scorers/` (`efficiency.md`, `code-quality.md`, `procedure-compliance.md`, `verbosity.md`). Follow them exactly.
 3. For each session, gather:
    - `t = await transcript(id)`; when `t["omitted"]` is large, zoom with `archive.transcript(id, turns=[a, b], budget=...)` before judging a part you cannot see.
+   - `f = await failed_steps(id)`: the failed tool calls, which the transcript's budget usually drops. A failure goes in `hidden_failures` when the agent's later report to the user leaves it out, or covers it with a claim of success, and it cost real work or points at a broken environment, a stale instruction, or a claim the agent could not back. Skip expected non-zero exits (a `grep` or `diff` finding nothing) and a rejected edit the agent fixed in its next call.
    - The standing rules in effect when it started. Global: `git -C ~/dotfiles show <rules_at(created)>:omp/.omp/agent/AGENTS.md`. Session files do not store the system prompt, and before 2026-12-02 the committed AGENTS.md lagged the file in use, so for older sessions penalize a rule only when the session itself shows the rule applied. Project: `AGENTS.md`/`CLAUDE.md` at the session's working directory, or at `~/projects/codenta/codenta-web` for a removed codenta-web worktree.
    - Skill files only when the transcript shows a skill's trigger was met.
 4. Write one record per session and call `await save(record)`. It rejects a record whose labels or scores disagree with the rubric; fix the record and save again.
