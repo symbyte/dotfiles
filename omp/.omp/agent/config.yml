@@ -46,3 +46,9 @@ browser:
   relay: true
 claudeResets:
   autoRedeem5h: "no"
+retry:
+  # Only quota exhaustion switches to the local model; transient 429s and outages keep retrying the primary.
+  fallbackOn: usage-limit
+  fallbackChains:
+    default:
+      - ollama/qwen3.5:35b-agent
