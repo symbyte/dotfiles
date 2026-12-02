@@ -8,6 +8,7 @@ modelRoles:
   vision: anthropic/claude-opus-5-5
   advisor: anthropic/claude-opus-5-5:high
   default: anthropic/claude-opus-5-5
+  local: ollama/qwen3.5:35b-agent
 symbolPreset: nerd
 composer:
   shape: band
@@ -20,8 +21,8 @@ hideThinkingBlock: true
 task:
   agentModelOverrides:
     task: "@task"
-    scout: "@smol"
-    sonic: "@smol:low"
+    scout: "@local"
+    sonic: "@local:low"
     reviewer: "@slow"
     security-reviewer: "@slow"
   isolation:
