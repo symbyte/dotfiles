@@ -5,7 +5,7 @@ User-level Pi TypeScript extension for OMP's row-rendered interactive TUI. Insta
 The split starts open on launch and when creating a new session, provided the terminal has at least 40 columns. You can still close it with Alt+Shift+M or `/conversation-split`. It initially creates equal-width panes separated by a draggable vertical divider:
 
 - Left: tool calls/results, errors, custom messages, and other non-conversation output, in transcript order. While thinking is hidden, its `✻ Thinking` pulse stays here.
-- Right: user messages, assistant text and, when thinking is shown, the assistant's thinking traces, including live streaming updates, in conversation order, with the existing editor and status area directly under them. These are hidden from the left while the split is open.
+- Right: user messages, assistant text, `ask` calls (the context a form gives before its first question, then the recorded answers) and, when thinking is shown, the assistant's thinking traces, including live streaming updates, in conversation order, with the existing editor and status area directly under them. These are hidden from the left while the split is open.
 
 Closing the split restores the normal full-width transcript and native terminal scrollback. This is display-only: persisted session messages and provider context are unchanged.
 

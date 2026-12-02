@@ -113,11 +113,20 @@ function derived(
 	return view;
 }
 
-/** What a transcript block shows on `side`: user prompts on the right, a reply split by part, the rest on the left. */
+/** An `ask` call: the question the model puts to the user, drawn with the context it wrote for them to read. */
+function isQuestion(node: UiNode): boolean {
+	const props = node.props();
+	return node.kind === "tool" && "name" in props && props.name === "ask";
+}
+
+/**
+ * What a transcript block shows on `side`: user prompts and questions put to the user on the right,
+ * a reply split by part, the rest on the left.
+ */
 function paneView(block: UiNode, side: Side): UiNode | undefined {
 	const content = block.children()[0];
 	const role = content && roleOf(content);
-	if (role === "omp.user") return side === "right" ? block : undefined;
+	if (role === "omp.user" || (content && isQuestion(content))) return side === "right" ? block : undefined;
 	if (role !== "omp.assistant" && role !== "omp.assistant.rewound") return side === "left" ? block : undefined;
 	const reply = (assistant: UiNode): UiNode =>
 		side === "right"
