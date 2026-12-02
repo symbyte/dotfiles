@@ -146,6 +146,11 @@ return {
     { key = 'Enter', mods = 'SHIFT', action = act.SendString('\x1b\r') },
     -- Consume Windows' system-menu shortcut and forward Alt+Space to Zellij.
     { key = 'Space', mods = 'ALT', action = act.SendString('\x1b ') },
+    -- Alt+[ and Alt+] go out as ESC [ and ESC ], the opening bytes of escape sequences,
+    -- which Herdr cannot tell apart once ConPTY splits them. Send Shift+F11/F12 instead;
+    -- Herdr and Zellij bind those to previous/next tab.
+    { key = '[', mods = 'ALT', action = act.SendKey { key = 'F11', mods = 'SHIFT' } },
+    { key = ']', mods = 'ALT', action = act.SendKey { key = 'F12', mods = 'SHIFT' } },
 
     -- Physical Win shortcuts; AHK bridges these to neutral keys only in WezTerm.
     -- Ubuntu's Linux home; wezterm.home_dir points at the Windows profile.

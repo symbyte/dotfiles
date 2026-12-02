@@ -189,6 +189,9 @@ keybinds clear-defaults=true {
         bind "Alt space" { ToggleFocusFullscreen; }
         bind "Alt [" { GoToPreviousTab; }
         bind "Alt ]" { GoToNextTab; }
+        // WezTerm on Windows sends Alt+[ and Alt+] as these; see .wezterm.lua.
+        bind "Shift F11" { GoToPreviousTab; }
+        bind "Shift F12" { GoToNextTab; }
     }
     shared_except "normal" "locked" "renametab" "renamepane" {
         bind "Ctrl q" { Quit; }
