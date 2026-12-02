@@ -20,6 +20,7 @@ deps:
 	done
 	brew bundle install --no-upgrade --file="$(BREWFILE)"
 	bun install --frozen-lockfile --cwd "$(ROOT)/omp/.omp/agent/extensions/delta-diffs"
+	bun install --frozen-lockfile --cwd "$(ROOT)/omp/.omp/agent/extensions/annotate-render"
 
 link check capture-windows delete:
 	python3 "$(ROOT)/scripts/setup.py" $@ --target "$(TARGET)" --windows-home "$(WINDOWS_HOME)"
