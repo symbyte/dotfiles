@@ -360,178 +360,16 @@
                 "kind": "Title",
                 "id": "Meet",
                 "matching_strategy": "DoesNotStartWith"
-              }
-            ]
-          ]
-        },
-        {
-          "name": "C",
-          "layout": "BSP",
-          "initial_workspace_rules": [
-            {
-              "kind": "Exe",
-              "id": "slack.exe",
-              "matching_strategy": "Equals"
-            },
-            {
-              "kind": "Exe",
-              "id": "Slack.exe",
-              "matching_strategy": "Equals"
-            },
-            {
-              "kind": "Exe",
-              "id": "Discord.exe",
-              "matching_strategy": "Equals"
-            },
-            {
-              "kind": "Exe",
-              "id": "DiscordCanary.exe",
-              "matching_strategy": "Equals"
-            },
-            {
-              "kind": "Exe",
-              "id": "DiscordPTB.exe",
-              "matching_strategy": "Equals"
-            },
-            {
-              "kind": "Exe",
-              "id": "DiscordDevelopment.exe",
-              "matching_strategy": "Equals"
-            },
-            {
-              "kind": "Exe",
-              "id": "Teams.exe",
-              "matching_strategy": "Equals"
-            },
-            {
-              "kind": "Exe",
-              "id": "ms-teams.exe",
-              "matching_strategy": "Equals"
-            },
-            {
-              "kind": "Exe",
-              "id": "Skype.exe",
-              "matching_strategy": "Equals"
-            },
-            {
-              "kind": "Exe",
-              "id": "WhatsApp.exe",
-              "matching_strategy": "Equals"
-            },
-            {
-              "kind": "Exe",
-              "id": "Telegram.exe",
-              "matching_strategy": "Equals"
-            },
-            {
-              "kind": "Exe",
-              "id": "Signal.exe",
-              "matching_strategy": "Equals"
-            },
-            {
-              "kind": "Exe",
-              "id": "Messenger.exe",
-              "matching_strategy": "Equals"
-            },
-            {
-              "kind": "Exe",
-              "id": "OUTLOOK.EXE",
-              "matching_strategy": "Equals"
-            },
-            {
-              "kind": "Exe",
-              "id": "olk.exe",
-              "matching_strategy": "Equals"
-            },
-            {
-              "kind": "Exe",
-              "id": "HxOutlook.exe",
-              "matching_strategy": "Equals"
-            },
-            {
-              "kind": "Exe",
-              "id": "PhoneExperienceHost.exe",
-              "matching_strategy": "Equals"
-            },
-            [
-              {
-                "kind": "Exe",
-                "id": "(?i)^(chrome|msedge)\\.exe$",
-                "matching_strategy": "Regex"
               },
               {
                 "kind": "Title",
-                "id": " - Google Chrome",
-                "matching_strategy": "DoesNotEndWith"
-              },
-              {
-                "kind": "Title",
-                "id": " - Microsoft Edge",
-                "matching_strategy": "DoesNotEndWith"
-              },
-              {
-                "kind": "Title",
-                "id": "Slack|Discord|Messages|Gmail|Outlook|Microsoft Teams|WhatsApp|Telegram|Signal|Messenger",
-                "matching_strategy": "Regex"
-              },
-              {
-                "kind": "Title",
-                "id": "YouTube",
+                "id": "Linear",
                 "matching_strategy": "DoesNotContain"
               },
               {
                 "kind": "Title",
-                "id": "Twitch",
+                "id": "Destiny Item Manager",
                 "matching_strategy": "DoesNotContain"
-              },
-              {
-                "kind": "Title",
-                "id": "Calendar",
-                "matching_strategy": "DoesNotContain"
-              },
-              {
-                "kind": "Title",
-                "id": "Todoist",
-                "matching_strategy": "DoesNotContain"
-              },
-              {
-                "kind": "Title",
-                "id": "Zoom",
-                "matching_strategy": "DoesNotStartWith"
-              },
-              {
-                "kind": "Title",
-                "id": "Google Meet",
-                "matching_strategy": "DoesNotStartWith"
-              },
-              {
-                "kind": "Title",
-                "id": "Meet",
-                "matching_strategy": "DoesNotStartWith"
-              }
-            ],
-            [
-              {
-                "kind": "Exe",
-                "id": "ApplicationFrameHost.exe",
-                "matching_strategy": "Equals"
-              },
-              {
-                "kind": "Title",
-                "id": "Mail",
-                "matching_strategy": "Contains"
-              }
-            ],
-            [
-              {
-                "kind": "Exe",
-                "id": "ApplicationFrameHost.exe",
-                "matching_strategy": "Equals"
-              },
-              {
-                "kind": "Title",
-                "id": "Skype",
-                "matching_strategy": "Contains"
               }
             ]
           ]
@@ -847,7 +685,29 @@
               "kind": "Exe",
               "id": "Linear.exe",
               "matching_strategy": "Equals"
-            }
+            },
+            [
+              {
+                "kind": "Exe",
+                "id": "(?i)^(chrome|msedge)\\.exe$",
+                "matching_strategy": "Regex"
+              },
+              {
+                "kind": "Title",
+                "id": " - Google Chrome",
+                "matching_strategy": "DoesNotEndWith"
+              },
+              {
+                "kind": "Title",
+                "id": " - Microsoft Edge",
+                "matching_strategy": "DoesNotEndWith"
+              },
+              {
+                "kind": "Title",
+                "id": "Linear",
+                "matching_strategy": "Contains"
+              }
+            ]
           ]
         },
         {
@@ -1132,7 +992,245 @@
               "kind": "Exe",
               "id": "XIVLauncher.exe",
               "matching_strategy": "Equals"
-            }
+            },
+            {
+              "kind": "Path",
+              "id": "\\steamapps\\common\\",
+              "matching_strategy": "Contains"
+            },
+            {
+              "kind": "Path",
+              "id": "\\Heroes of the Storm\\",
+              "matching_strategy": "Contains"
+            },
+            {
+              "kind": "Path",
+              "id": "\\Diablo IV\\",
+              "matching_strategy": "Contains"
+            },
+            {
+              "kind": "Exe",
+              "id": "RobloxPlayerBeta.exe",
+              "matching_strategy": "Equals"
+            },
+            {
+              "kind": "Exe",
+              "id": "ffxiv_dx11.exe",
+              "matching_strategy": "Equals"
+            },
+            {
+              "kind": "Exe",
+              "id": "steam.exe",
+              "matching_strategy": "Equals"
+            },
+            {
+              "kind": "Exe",
+              "id": "Battle.net.exe",
+              "matching_strategy": "Equals"
+            },
+            {
+              "kind": "Exe",
+              "id": "CurseForge.exe",
+              "matching_strategy": "Equals"
+            },
+            [
+              {
+                "kind": "Exe",
+                "id": "(?i)^(chrome|msedge)\\.exe$",
+                "matching_strategy": "Regex"
+              },
+              {
+                "kind": "Title",
+                "id": " - Google Chrome",
+                "matching_strategy": "DoesNotEndWith"
+              },
+              {
+                "kind": "Title",
+                "id": " - Microsoft Edge",
+                "matching_strategy": "DoesNotEndWith"
+              },
+              {
+                "kind": "Title",
+                "id": "Destiny Item Manager",
+                "matching_strategy": "Contains"
+              }
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "workspaces": [
+        {
+          "name": "C",
+          "layout": "BSP",
+          "initial_workspace_rules": [
+            {
+              "kind": "Exe",
+              "id": "slack.exe",
+              "matching_strategy": "Equals"
+            },
+            {
+              "kind": "Exe",
+              "id": "Slack.exe",
+              "matching_strategy": "Equals"
+            },
+            {
+              "kind": "Exe",
+              "id": "Discord.exe",
+              "matching_strategy": "Equals"
+            },
+            {
+              "kind": "Exe",
+              "id": "DiscordCanary.exe",
+              "matching_strategy": "Equals"
+            },
+            {
+              "kind": "Exe",
+              "id": "DiscordPTB.exe",
+              "matching_strategy": "Equals"
+            },
+            {
+              "kind": "Exe",
+              "id": "DiscordDevelopment.exe",
+              "matching_strategy": "Equals"
+            },
+            {
+              "kind": "Exe",
+              "id": "Teams.exe",
+              "matching_strategy": "Equals"
+            },
+            {
+              "kind": "Exe",
+              "id": "ms-teams.exe",
+              "matching_strategy": "Equals"
+            },
+            {
+              "kind": "Exe",
+              "id": "Skype.exe",
+              "matching_strategy": "Equals"
+            },
+            {
+              "kind": "Exe",
+              "id": "WhatsApp.exe",
+              "matching_strategy": "Equals"
+            },
+            {
+              "kind": "Exe",
+              "id": "Telegram.exe",
+              "matching_strategy": "Equals"
+            },
+            {
+              "kind": "Exe",
+              "id": "Signal.exe",
+              "matching_strategy": "Equals"
+            },
+            {
+              "kind": "Exe",
+              "id": "Messenger.exe",
+              "matching_strategy": "Equals"
+            },
+            {
+              "kind": "Exe",
+              "id": "OUTLOOK.EXE",
+              "matching_strategy": "Equals"
+            },
+            {
+              "kind": "Exe",
+              "id": "olk.exe",
+              "matching_strategy": "Equals"
+            },
+            {
+              "kind": "Exe",
+              "id": "HxOutlook.exe",
+              "matching_strategy": "Equals"
+            },
+            {
+              "kind": "Exe",
+              "id": "PhoneExperienceHost.exe",
+              "matching_strategy": "Equals"
+            },
+            [
+              {
+                "kind": "Exe",
+                "id": "(?i)^(chrome|msedge)\\.exe$",
+                "matching_strategy": "Regex"
+              },
+              {
+                "kind": "Title",
+                "id": " - Google Chrome",
+                "matching_strategy": "DoesNotEndWith"
+              },
+              {
+                "kind": "Title",
+                "id": " - Microsoft Edge",
+                "matching_strategy": "DoesNotEndWith"
+              },
+              {
+                "kind": "Title",
+                "id": "Slack|Discord|Messages|Gmail|Outlook|Microsoft Teams|WhatsApp|Telegram|Signal|Messenger",
+                "matching_strategy": "Regex"
+              },
+              {
+                "kind": "Title",
+                "id": "YouTube",
+                "matching_strategy": "DoesNotContain"
+              },
+              {
+                "kind": "Title",
+                "id": "Twitch",
+                "matching_strategy": "DoesNotContain"
+              },
+              {
+                "kind": "Title",
+                "id": "Calendar",
+                "matching_strategy": "DoesNotContain"
+              },
+              {
+                "kind": "Title",
+                "id": "Todoist",
+                "matching_strategy": "DoesNotContain"
+              },
+              {
+                "kind": "Title",
+                "id": "Zoom",
+                "matching_strategy": "DoesNotStartWith"
+              },
+              {
+                "kind": "Title",
+                "id": "Google Meet",
+                "matching_strategy": "DoesNotStartWith"
+              },
+              {
+                "kind": "Title",
+                "id": "Meet",
+                "matching_strategy": "DoesNotStartWith"
+              }
+            ],
+            [
+              {
+                "kind": "Exe",
+                "id": "ApplicationFrameHost.exe",
+                "matching_strategy": "Equals"
+              },
+              {
+                "kind": "Title",
+                "id": "Mail",
+                "matching_strategy": "Contains"
+              }
+            ],
+            [
+              {
+                "kind": "Exe",
+                "id": "ApplicationFrameHost.exe",
+                "matching_strategy": "Equals"
+              },
+              {
+                "kind": "Title",
+                "id": "Skype",
+                "matching_strategy": "Contains"
+              }
+            ]
           ]
         }
       ]

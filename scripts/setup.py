@@ -17,7 +17,7 @@ PACKAGES = (
     "graphite", "herdr", "homebrew", "kitty", "lazygit", "local-bin", "nvim", "omp",
     "pgcli", "starship", "vite-plus", "wezterm", "zsh",
 )
-KOMOREBI_FILES = ("komorebi.json", "komorebi.ahk", "komorebi.bar.json", "applications.json")
+KOMOREBI_FILES = ("komorebi.json", "komorebi.ahk", "komorebi-workspace-routing.ps1", "komorebi.bar.json", "applications.json")
 IGNORES = (
     r"(^|/)(node_modules|__pycache__|cache|sessions|blobs|predict|terminal-sessions|custom-session-files)(/|$)",
     r"\.bak(\..*)?$", r"\.db(-shm|-wal)?$",

@@ -6,46 +6,35 @@ InstallKeybdHook
 ; Komorebi keybindings matching aerospace config
 ; Modifiers: # = Win, ! = Alt, + = Shift, ^ = Ctrl
 
-; Streaming replaces the physical display; komorebi can leave the new display unnamed.
-; Debounce WM_DISPLAYCHANGE beyond komorebi's 3-second removal check. No polling.
+; Refresh routing after startup and display changes without restoring the
+; startup workspace order. The same synchronization runs after Hyper+Tab.
 OnMessage(0x007E, ScheduleWorkspaceRecovery)
+SetTimer(RecoverDisplayWorkspaces, -1000)
 
 ScheduleWorkspaceRecovery(*) {
     SetTimer(RecoverDisplayWorkspaces, -5000)
 }
 
 RecoverDisplayWorkspaces() {
-    configPath := StrReplace(A_ScriptDir "\komorebi.json", "'", "''")
-    code := "$configPath = '" configPath "'; "
-    code .= "
-    (Join`s
-        $ErrorActionPreference = 'Stop';
-        if (-not (Get-Process -Name komorebi -ErrorAction SilentlyContinue)) { exit 0 };
-        $cli = (Get-Command komorebic.exe -ErrorAction Stop).Source;
-        $state = (& $cli state | ConvertFrom-Json);
-        if ($LASTEXITCODE -ne 0 -or $null -eq $state.monitors) { exit 1 };
-        if ($state.is_paused -or @($state.monitors.elements).Count -ne 1) { exit 0 };
-        $config = Get-Content -LiteralPath $configPath -Raw | ConvertFrom-Json;
-        if (@($config.monitors).Count -ne 1) { exit 0 };
-        $expected = @($config.monitors[0].workspaces.name);
-        if ($expected.Count -eq 0) { exit 0 };
-        $actual = @($state.monitors.elements[0].workspaces.elements.name);
-        $missing = @($expected | Where-Object { $_ -cnotin $actual });
-        if ($missing.Count -eq 0) { exit 0 };
-        & $cli replace-configuration $configPath;
-        if ($LASTEXITCODE -ne 0) { exit 1 };
-        $state = (& $cli state | ConvertFrom-Json);
-        if ($LASTEXITCODE -ne 0 -or $null -eq $state.monitors) { exit 1 };
-        $actual = @($state.monitors.elements[0].workspaces.elements.name);
-        if (@($expected | Where-Object { $_ -cnotin $actual }).Count -gt 0) { exit 1 };
-        exit 0;
-    )"
+    SyncWorkspaceRouting()
+}
+
+SyncWorkspaceRouting(moveNext := false) {
+    static running := false
+    if running
+        return
+    running := true
     try {
-        exitCode := RunWait('powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden -Command "' code '"',, "Hide")
-        if exitCode != 0
-            TrayTip("Workspace recovery failed. Alt+Shift+O reloads the saved configuration.", "Komorebi")
+        ; Move immediately while the hotkey's workspace still owns focus.
+        if moveNext && RunWait("komorebic.exe cycle-move-workspace-to-monitor next",, "Hide") != 0
+            throw Error("Moving the workspace failed.")
+        command := 'powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "' A_ScriptDir '\komorebi-workspace-routing.ps1"'
+        if RunWait(command,, "Hide") != 0
+            TrayTip("Workspace routing refresh failed. Reload with Alt+O to retry.", "Komorebi")
     } catch Error as err {
-        TrayTip(err.Message, "Komorebi workspace recovery")
+        TrayTip(err.Message, "Komorebi workspace routing")
+    } finally {
+        running := false
     }
 }
 
@@ -59,6 +48,10 @@ SwitchWorkspace(name) {
     Run("komorebic.exe focus-named-workspace " name,, "Hide")
     Sleep(50)
     Run("komorebic.exe cycle-focus next",, "Hide")
+}
+
+MoveWorkspaceToNextMonitor() {
+    SyncWorkspaceRouting(true)
 }
 
 ; ============================================
@@ -481,7 +474,7 @@ SwitchWorkspace(name) {
 ; ============================================
 ; Move workspace to monitor (Alt+Shift+Ctrl+Win+Tab)
 ; ============================================
-!+^#Tab::Komorebic("cycle-move-to-monitor next")
+!+^#Tab::MoveWorkspaceToNextMonitor()
 
 ; ============================================
 ; Focus workspaces (Alt+Shift+Ctrl+Win+Number/Letter)

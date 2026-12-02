@@ -25,6 +25,7 @@ From WSL, `make link` in the repository copies the following files to the Window
 
 - `komorebi.json` - Main komorebi configuration
 - `komorebi.ahk` - AutoHotkey keybindings script
+- `komorebi-workspace-routing.ps1` - Rebind initial application rules after workspace movement
 - `applications.json` - Customized app-specific window rules, including the Zoom exception
 - `komorebi.bar.json` - Bar appearance and widgets
 
@@ -126,7 +127,7 @@ Then sign out and back in.
 |-----|--------|
 | `Win+W` | Close focused window |
 | `Alt+`` ` | Cycle to previous workspace |
-| `Alt+Shift+Ctrl+Win+Tab` | Move workspace to next monitor |
+| `Alt+Shift+Ctrl+Win+Tab` | Move the entire workspace to the next monitor and retile for its size |
 | `Alt+Shift+Ctrl+Win+;` | Toggle float |
 | `Alt+Shift+Ctrl+Win+F` | Retile |
 | `Alt+O` | Reload AHK script |
@@ -172,7 +173,21 @@ Key settings matching aerospace behavior:
 
 ### Workspaces
 
-Configured workspaces: `1-9, B, C, D, E, I, M, N, O, P, Q, R, S, T, U, W, Y, G`. G is appended so existing workspace indices stay unchanged.
+The main monitor (index `0`) defaults to workspaces `1-9, B, D, E, I, M, N, O, P, Q, R, S, T, U, W, Y, G`. The second monitor (index `1`) defaults to `C`, including its communication-app rules.
+
+Each named workspace is configured once and belongs to one monitor at a time; it does not span displays. Named-workspace shortcuts focus the monitor that currently owns that workspace.
+
+`Hyper+Tab` (`Alt+Shift+Ctrl+Win+Tab`) moves the workspace's windows and layout together, refreshes application-rule destinations, then retiles for the destination monitor. This is deliberately not `cycle-move-to-monitor`, which moves only the focused window.
+
+Komorebi 0.1.41 stores routing destinations as numeric monitor/workspace indices, even for its named-rule CLI commands. Moving a whole workspace removes its old slot and appends it on the destination monitor, invalidating routing for both the moved workspace and shifted neighbors. `komorebi-workspace-routing.ps1` rebuilds the rule destinations by workspace name using the current workspace order. It overlays the maintained application rules onto the live configuration export, retaining current layouts, tiling, padding, and workspace wallpapers, then sends `ReloadStaticConfiguration` in-place and verifies the effective rule set. It does not use `replace-configuration` or restore the startup monitor arrangement on each move.
+
+The AHK script also runs this synchronization at startup and after a five-second display-change debounce. Missing configured workspaces are restored on their default monitor, or the remaining monitor when only one is connected. Empty unnamed fallback slots receive unique `Unassigned-<monitor>-<slot>` names because the static reload format requires names. The generated `%LOCALAPPDATA%\komorebi\workspace-routing.json` is runtime output; edit the maintained `komorebi.json`, not that generated file.
+
+For whole-workspace moves outside the AHK binding, run the helper immediately after the move. Raw Komorebi CLI movement does not automatically refresh cached rule indices:
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$env:USERPROFILE\komorebi-workspace-routing.ps1"
+```
 
 ### App-to-Workspace Rules
 
@@ -184,10 +199,10 @@ All app mappings use `initial_workspace_rules`: applications open on their assig
 | C | Slack, Discord, Teams, Skype, email, Google Messages, and other configured messaging apps |
 | D | Windows Terminal, WezTerm, Ghostty, Alacritty, Kitty, and configured terminal hosts |
 | E | Other video and music streaming services formerly assigned to M, excluding YouTube and Twitch |
-| G | Final Fantasy XIV and its launchers |
+| G | Steam-library games, Roblox Player, Final Fantasy XIV, Heroes of the Storm, Diablo IV, Steam/Battle.net/XIVLauncher/CurseForge, and standalone Destiny Item Manager |
 | M | Zoom and standalone Google Meet web-app windows |
 | N | Obsidian, Notion |
-| P | Figma, Linear |
+| P | Figma, Linear desktop and standalone Linear web app |
 | S | Calendar, Notion Calendar, Cron, Todoist; standalone calendar web apps |
 | T | Twitch |
 | U | SteelSeries GG, WaveLink, StreamDeck, Cisco AnyConnect |
@@ -196,6 +211,8 @@ All app mappings use `initial_workspace_rules`: applications open on their assig
 Normal Chrome and Edge windows are recognized by the ` - Google Chrome` and ` - Microsoft Edge` title suffixes and initially route to B regardless of the active website. Arc windows also initially route to B. Service-title rules apply only to standalone Chrome/Edge web-app windows without those browser suffixes: Messages opens in C, Calendar in S, YouTube in Y, Twitch in T, Google Meet/Zoom in M, and other configured streaming services in E. Later title changes and manual workspace moves do not continuously reclassify an already-routed window.
 
 Within standalone web apps, Zoom/Google Meet app-title prefixes take precedence over the other service categories. Calendar/Todoist titles then take precedence over communication and streaming titles. YouTube takes precedence over Twitch if both names appear; other communication titles take precedence over other streaming titles in E. The Google Messages rule includes its initial `Messages` title, before the conversation title finishes loading after sign-in. Rules move entire windows, not individual tabs. New services need an explicit identifier in `komorebi.json`; there is no automatic streaming-service classification.
+
+Games under any `\steamapps\common\` directory route to G, covering the installed C: and D: Steam libraries without maintaining individual game executable names. Standalone Heroes of the Storm and Diablo IV use installation-directory rules; Roblox Player and FFXIV also have executable rules. Games installed elsewhere still need an explicit executable or path rule. Linear and Destiny Item Manager are excluded from B's generic standalone-app fallback.
 
 Windows Terminal is identified by `CASCADIA_HOSTING_WINDOW_CLASS`, rather than force-managing every window owned by `WindowsTerminal.exe`. This excludes its `IME` and `MSCTFIME UI` helper windows. Final Fantasy XIV uses `FFXIVGAME` so its borderless game window remains managed.
 
@@ -225,7 +242,7 @@ Press `Alt+O` to activate updated AutoHotkey bindings. Use `--clean-state` only 
 3. Verify komorebi is running: `komorebic state`
 
 ### Workspace shortcuts do nothing after a display change
-The AHK script debounces `WM_DISPLAYCHANGE` for five seconds and checks the running single-monitor state. It reapplies JSON only when named workspaces are missing, skips paused/multi-monitor setups, and reports recovery failures through a tray notification.
+The AHK script debounces `WM_DISPLAYCHANGE` for five seconds, then rebuilds routing using the current named workspaces. It restores missing configured destinations, including C on the remaining display in a single-monitor session, and skips paused sessions. Failures produce a tray notification. `Alt+O` reloads AHK and schedules another synchronization; it does not reset the current monitor arrangement.
 
 If `komorebic state` shows only an unnamed workspace, the named destinations are missing from the running monitor state. Press `Alt+Shift+O` to reapply the active `komorebi.json` beside the AHK script, or run:
 
@@ -248,6 +265,7 @@ The AHK script includes a `SwitchWorkspace` helper that cycles focus after switc
 
 - `komorebi.json` - Komorebi configuration
 - `komorebi.ahk` - AutoHotkey keybindings
+- `komorebi-workspace-routing.ps1` - Live-topology routing refresh used by AHK
 - `applications.json` - Customized app-specific rules
 - `komorebi.bar.json` - Bar configuration
 
