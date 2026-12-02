@@ -54,6 +54,20 @@ Read representative code and follow its patterns.
 Keep personal preferences at user scope. Keep repository-specific boundaries,
 commands, and architectural decisions in the repository.
 
+## React effects
+
+- Never write `useEffect` (or `React.useEffect`) in code you generate. The ban
+  overrides project conventions: it holds even where the codebase already
+  uses effects. Leave existing calls alone unless the task is to remove them.
+- Do not route around the ban with `useLayoutEffect`, `useInsertionEffect`, or
+  a custom or library hook that wraps an effect.
+- Use the alternative that fits: compute derived values during render; handle
+  user actions in event handlers; reset state with a `key`; read external
+  stores with `useSyncExternalStore`; load data through the project's data
+  layer (route loader, query library, server component); set up DOM nodes or
+  third-party widgets in a ref callback that returns its cleanup.
+- If no alternative fits, stop and ask me before writing any effect.
+
 ## Writing to me
 
 - Name the subject explicitly instead of opening a sentence or line with a
