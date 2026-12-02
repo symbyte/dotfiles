@@ -1,0 +1,7 @@
+{
+  "name": "omp-annotate-render",
+  "private": true,
+  "type": "module",
+  "omp": { "extensions": ["index.ts"] },
+  "dependencies": { "marked": "18.1.2" }
+}
