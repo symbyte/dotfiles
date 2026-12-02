@@ -690,15 +690,6 @@
       }
     ]
   },
-  "Elgato Wave Link": {
-    "ignore": [
-      {
-        "kind": "Exe",
-        "id": "WaveLink.exe",
-        "matching_strategy": "Equals"
-      }
-    ]
-  },
   "Epic Games Launcher": {
     "tray_and_multi_window": [
       {

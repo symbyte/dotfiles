@@ -199,7 +199,7 @@ Within standalone web apps, Zoom/Google Meet app-title prefixes take precedence 
 
 Windows Terminal is identified by `CASCADIA_HOSTING_WINDOW_CLASS`, rather than force-managing every window owned by `WindowsTerminal.exe`. This excludes its `IME` and `MSCTFIME UI` helper windows. Final Fantasy XIV uses `FFXIVGAME` so its borderless game window remains managed.
 
-The vendor `applications.json` ignores `Zoom.exe` by default. The committed `applications.json` contains the customized active rules with that application entry removed, so Zoom's normal windows can be managed and routed to M without force-managing every Zoom helper window. Fetching a fresh vendor rules file may restore the Zoom ignore entry; retain this customization.
+The vendor `applications.json` ignores `Zoom.exe` and `WaveLink.exe` by default, conflicting with their M and U assignments. The committed application configuration removes those application-wide ignore entries so normal windows can be managed without force-managing every helper window. Fetching fresh vendor rules may restore these conflicts; retain the customizations. Removing an already-loaded ignore entry requires restarting Komorebi to clear its cached identifiers; an ordinary configuration reload is not enough.
 
 #### Komorebi 0.1.40 regex handling
 
