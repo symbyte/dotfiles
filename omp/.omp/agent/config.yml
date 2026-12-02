@@ -39,3 +39,9 @@ bash:
   gitGuard: true
 secrets:
   enabled: true
+update:
+  auto: true
+browser:
+  relay: true
+claudeResets:
+  autoRedeem5h: "no"
