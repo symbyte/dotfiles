@@ -69,7 +69,11 @@ commands, and architectural decisions in the repository.
   `useSyncExternalStore`; load data through the project's data layer (route
   loader, query library, server component); set up DOM nodes or third-party
   widgets in a ref callback that returns its cleanup.
-- If no alternative fits, stop and ask me before writing any effect.
+- Never ask me for permission to write an effect, and never stop your work to
+  ask about one: an alternative always exists, so find it and keep going.
+  Raise effects with me only after you have ruled out every alternative: then
+  leave that piece unbuilt, finish the rest, and in your final reply say what
+  the code needs and why each alternative fails.
 
 ## Writing to me
 
