@@ -54,6 +54,14 @@ Read representative code and follow its patterns.
 Keep personal preferences at user scope. Keep repository-specific boundaries,
 commands, and architectural decisions in the repository.
 
+## Writing to me
+
+- Name the subject explicitly instead of opening a sentence or line with a
+  pronoun ("it", "this", "that", "they", "these"). Once a sentence names its
+  subject, a pronoun may refer back to it later in that sentence, or in that
+  paragraph if no other noun could be the referent. Don't overcorrect by
+  repeating the same long noun phrase within one line.
+
 ## Linear access
 
 - Always use the `linear` CLI for Linear reads and writes, in every session.
