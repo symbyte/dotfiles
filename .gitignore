@@ -14,3 +14,4 @@ omp/.omp/agent/secret*
 omp/.omp/agent/sessions/
 omp/.omp/agent/cache/
 omp/.omp/agent/blobs/
+omp/.omp/agent/*.lock
