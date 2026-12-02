@@ -149,6 +149,27 @@ scrollback, git messages) open `/tmp` files in the worktree and would otherwise
 replace its session with them. Resurrected panes stay suspended until you press
 Enter, as usual for Zellij.
 
+## agent-scorecard
+
+The `agent-scorecard` OMP skill (in the `omp` package) grades past OMP
+conversations on four rubrics adapted from Warp's MIT-licensed
+[Skill Doctor](https://github.com/warpdotdev/common-skills/tree/main/.agents/skills/skill-doctor):
+efficiency, code quality, procedure compliance, and verbosity. Each record also
+carries measurements that need no model: failed tool calls, reply length, and
+requests to shorten replies. Its Review procedure groups the findings no review
+has acted on and proposes changes to the agent configuration.
+
+```bash
+agent-scorecard score                      # every unscored conversation
+agent-scorecard score --project PATH       # one working directory's conversations
+```
+
+The command runs the skill in a headless `omp -p` session that is not saved, and
+uses the default model's plan usage. Scores and run logs live in
+`~/.omp/agent/scorecard`, outside this repository,
+because they quote conversations. `codenta-worktrees` runs it for each worktree
+it removes.
+
 ## Codenta session picker
 
 Run `a` from any directory to fuzzy-find active Zellij sessions with panes in
