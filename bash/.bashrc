@@ -20,8 +20,25 @@ eval "$(zoxide init --cmd=cd bash)"
 
 # [[ -r "/usr/local/etc/profile.d/bash_completion.sh" ]] && . "/usr/local/etc/profile.d/bash_completion.sh"
 
-[ -s "$NVM_DIR/nvm.sh" ] && \. "$NVM_DIR/nvm.sh"                   # This loads nvm
-[ -s "$NVM_DIR/bash_completion" ] && \. "$NVM_DIR/bash_completion" # This loads nvm bash_completion
+# Resolve Node versions only when needed, not for every terminal or pane.
+if [ -s "$NVM_DIR/nvm.sh" ]; then
+    _load_nvm() {
+        unset -f nvm node npm npx corepack _complete_nvm _load_nvm
+        . "$NVM_DIR/nvm.sh" || return
+        [ ! -s "$NVM_DIR/bash_completion" ] || . "$NVM_DIR/bash_completion"
+        # Keep Vite+ ahead of NVM, matching the startup order below.
+        if [ -r "$HOME/.config/vite-plus/env" ]; then
+            . "$HOME/.config/vite-plus/env"
+        fi
+    }
+    nvm() { _load_nvm && nvm "$@"; }
+    node() { _load_nvm && node "$@"; }
+    npm() { _load_nvm && npm "$@"; }
+    npx() { _load_nvm && npx "$@"; }
+    corepack() { _load_nvm && corepack "$@"; }
+    _complete_nvm() { _load_nvm && __nvm; }
+    complete -o default -F _complete_nvm nvm
+fi
 
 # Eternal bash history.
 # ---------------------

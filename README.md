@@ -73,6 +73,15 @@ installing into the current user's actual home. Empty `WINDOWS_HOME` disables
 Windows deployment. Never use `stow --restow */`: `komorebi`, `windows`, and
 `scripts` are not home-directory Stow packages.
 
+## Bash startup
+
+Bash loads NVM on the first `nvm`, `node`, `npm`, `npx`, or `corepack` command,
+or the first NVM tab completion, instead of resolving Node versions for every
+new shell. The first use pays the initialization cost; subsequent calls use
+the loaded functions and executables directly. Vite+ keeps its PATH precedence.
+Scripts launched before that first use inherit the existing PATH, without
+activating NVM's default version; use `nvm use` first when they require it.
+
 ## Configuration coverage
 
 | Package / source | Active destination and purpose |
