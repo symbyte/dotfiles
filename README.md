@@ -252,14 +252,15 @@ it does not create PRs. Use **Submit stack** for that.
 | `homebrew` | Committed `Brewfile`, also linked as `~/Brewfile` |
 | `aerospace`, `lazynpm` | macOS-only Stow packages |
 | `komorebi` | Windows profile: manager JSON, AHK bindings, bar settings, and customized application rules |
-| `windows/.wezterm.lua` | Windows-specific VS Code Dark palette, WSL settings, and AHK shortcut bridge |
+| `windows/.wezterm.lua` | Windows-specific VS Code Dark palette, WSL and GPU settings, and AHK shortcut bridge |
 | `windows/.config`, `windows/.glzr` | Whkd, GlazeWM, and Zebar settings with the referenced starter widgets |
 | `windows/AppData` | Windows Terminal profiles/actions and PowerToys preferences/custom layouts |
 
 Windows and non-Windows WezTerm configs are intentionally distinct: the Windows
-file selects the installed WSL distribution and leaves renderer/adapter selection
-at WezTerm's defaults. Renderer changes should be checked in a fresh window;
-reloading configuration does not replace an existing window's renderer.
+file selects the installed WSL distribution and renders through WebGpu on the
+discrete GPU's DirectX 12 adapter: NVIDIA's OpenGL and Vulkan paths crash when a
+stream swaps the display topology. Renderer changes should be checked in a fresh
+window; reloading configuration does not replace an existing window's renderer.
 Other device-specific paths and preferences are preserved rather than guessed;
 review them when moving to a different machine.
 

@@ -7,6 +7,21 @@ local bell_icon = wezterm.nerdfonts.md_bell
 
 local bell_times = {}
 
+-- NVIDIA's OpenGL driver crashes in d3d11 on its present thread when Vibepollo swaps
+-- the display topology for a stream. Render through DirectX 12 on the RTX instead;
+-- Vulkan on NVIDIA presents through the same layered DXGI path as OpenGL, so pin Dx12.
+-- wezterm.gui is nil in wezterm.exe CLI processes, which evaluate this file too.
+local function discrete_dx12_gpu()
+  if not wezterm.gui then
+    return nil
+  end
+  for _, gpu in ipairs(wezterm.gui.enumerate_gpus()) do
+    if gpu.backend == 'Dx12' and gpu.device_type == 'DiscreteGpu' then
+      return gpu
+    end
+  end
+end
+
 local wsl_distro = 'Ubuntu'
 -- WezTerm runs on Windows, so read the distro's /proc through its 9P share.
 local meminfo_path = '\\\\wsl.localhost\\' .. wsl_distro .. '\\proc\\meminfo'
@@ -116,6 +131,10 @@ return {
   font_size = 11,
   -- Keep the tiled window fixed; font shortcuts change cell size instead.
   adjust_window_size_when_changing_font_size = false,
+
+  front_end = 'WebGpu',
+  webgpu_preferred_adapter = discrete_dx12_gpu(),
+  webgpu_power_preference = 'HighPerformance',
 
   use_fancy_tab_bar = false,
   tab_bar_at_bottom = true,
