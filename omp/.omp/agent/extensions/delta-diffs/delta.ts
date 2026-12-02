@@ -1,11 +1,16 @@
 import { spawnSync } from "node:child_process";
 import { structuredPatchHunks } from "@oh-my-pi/pi-natives";
-import { truncateToWidth, visibleWidth } from "@oh-my-pi/pi-tui";
+import { signal } from "@oh-my-pi/pi-tui";
+import { truncate, visibleWidth } from "@oh-my-pi/pi-tui/text/width";
 
-// OMP owns scrolling. Space-filled backgrounds cannot erase an adjacent split pane.
+export type Patch = { patch: string; cwd?: string };
+
 const cache = new Map<string, { lines: readonly string[]; bytes: number }>();
 let cacheBytes = 0;
 const cacheLimit = 16 * 1024 * 1024;
+// Painters run inside reactive computations; reading this in render() makes every
+// Delta-drawn block repaint when the cache is cleared.
+const generation = signal(0);
 
 function quotePath(path: string): string {
 	return /[\s"\\\x00-\x1f]/.test(path) ? JSON.stringify(path) : path;
@@ -80,6 +85,7 @@ function compact(diff: string, path: string): string {
 }
 
 function render(patch: string, width: number, cwd = Delta.cwd): readonly string[] {
+	generation();
 	if (!patch || width < 1) return [];
 	width = Math.floor(width);
 	const key = `${cwd}\0${width}\0${patch}`;
@@ -89,6 +95,7 @@ function render(patch: string, width: number, cwd = Delta.cwd): readonly string[
 		cache.set(key, hit);
 		return hit.lines;
 	}
+	// Space fill: erase-in-line would also clear the frame cells OMP draws after the row.
 	const result = spawnSync("delta", [
 		"--paging=never", `--width=${width}`, "--line-fill-method=spaces", "--detect-dark-light=never",
 	], {
@@ -106,7 +113,7 @@ function render(patch: string, width: number, cwd = Delta.cwd): readonly string[
 	if (lines.at(-1) === "") lines.pop();
 	// Preserve Delta's SGR/OSC8 bytes. Clip only output wider than the host surface
 	// (e.g. long file headings); never re-highlight, trim, or re-wrap diff rows.
-	const safe = lines.map(line => visibleWidth(line) > width ? truncateToWidth(line, width, "") : line);
+	const safe = lines.map(line => visibleWidth(line) > width ? truncate(line, width, "") : line);
 	const bytes = 2 * (key.length + output.length);
 	if (bytes <= cacheLimit) {
 		while (cacheBytes + bytes > cacheLimit && cache.size) {
@@ -129,5 +136,6 @@ export const Delta = {
 	clear(): void {
 		cache.clear();
 		cacheBytes = 0;
+		generation.set(generation() + 1);
 	},
 };

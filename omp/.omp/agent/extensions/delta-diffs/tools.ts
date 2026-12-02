@@ -1,318 +1,165 @@
-import { visibleWidth, type Component } from "@oh-my-pi/pi-tui";
-import { toolRenderers, type ToolRenderer } from "@oh-my-pi/pi-tui/tools";
-import { getEditInputPaths, type EditToolDetails, type EditRenderContext } from "@oh-my-pi/pi-tui/tools/edit";
-import type { ReadToolDetails } from "@oh-my-pi/pi-tui/tools/read";
+import { signal } from "@oh-my-pi/pi-tui";
+import { Delta, type Patch } from "./delta";
 import {
-	CachedOutputBlock,
-	outputBlockContentWidth,
-	type OutputBlockOptions,
-} from "@oh-my-pi/pi-tui/render/output-block";
-import {
-	formatDiagnostics,
-	formatExpandHint,
-	PREVIEW_LIMITS,
-	previewWindowRows,
-} from "@oh-my-pi/pi-tui/render/render-utils";
-import { getLanguageFromPath } from "@oh-my-pi/pi-tui/lang-from-path";
-import { Delta } from "./delta";
+	Limit,
+	slot,
+	splice,
+	withChildren,
+	withProps,
+	wrapPainter,
+	type Node,
+	type Painter,
+	type Props,
+	type Slots,
+} from "./splice";
 
-// These adapters target the ANSI renderer contract in omp 18.13.1. In particular,
-// describeCall/describeResult (Tern) and the actual tools are never replaced.
-// The host registry erases individual tool payload types at its shared seam.
-type RecordValue = Partial<
-	Omit<EditToolDetails & EditRenderContext & ReadToolDetails, "editDiffPreview">
-	& NonNullable<ReadToolDetails["displayContent"]> & Patch
-> & {
-	file_path?: string;
-	content?: string;
-	input?: string;
-	_input?: string;
-	previewDiff?: string;
-	editDiffPreview?: RecordValue;
-	edits?: RecordValue[];
-	isError?: boolean;
-	error?: string;
-	deltaDiff?: Patch;
-};
-type Options = Parameters<ToolRenderer["renderResult"]>[1];
-type Theme = Parameters<ToolRenderer["renderResult"]>[2];
-type Result = Parameters<ToolRenderer["renderResult"]>[0];
-type Patch = { patch: string; cwd?: string };
-type Scope = {
-	tokens: Map<string, Patch>;
-	options: Options;
-	theme: Theme;
-	preview: boolean;
-	edit?: boolean;
-	write?: { patch: Patch; result?: Result; args: RecordValue };
-};
-let active: Scope | undefined;
-let installed = false;
-const pendingWrites = new Map<string, Map<string, Patch>>();
+// omp 19.2 tool cards are `tool` nodes painted by the `omp.tool.*` role painter,
+// which hands each card to a private per-tool "look" (ui/styles/tools/*.ts). The
+// adapters below give that painter a copy of the node whose diff text is a slot
+// placeholder, then splice Delta's rows over the placeholder row. Tools, their
+// results, and Tern's native view are untouched.
 
-/** Only call after reading the old file; undefined must mean confirmed absence. */
-export function setWriteSnapshot(path: string, oldText: string | undefined, newText: string): void {
-	let entries = pendingWrites.get(path);
-	if (!entries) pendingWrites.set(path, (entries = new Map()));
-	entries.set(newText, { patch: Delta.snapshots(oldText, newText, path), cwd: Delta.cwd });
+type EditFile = { path?: string; diff?: string; error?: string };
+type EditItem = { k: string; diff?: string; text?: string; path?: string; files?: readonly EditFile[] };
+type EditCard = { path?: string; body?: readonly EditItem[] };
+type Adapter = { adapt(node: Node, props: Props, term: Record<string, unknown>): [Node, Slots] | undefined; margin: number };
+
+// The native edit look's limits: results show 40 rows, live previews the last 12
+// (20 expanded). Write diffs reuse them; bash output and read cells keep their own.
+const resultRows = 40;
+const previewRows = 12;
+const previewExpandedRows = 20;
+const outputRows = 20;
+const readRows = 12;
+
+/** Patches for write calls by toolCallId: the host passes it as `propKey`, stored as the `key` prop. */
+const writes = signal<ReadonlyMap<string, Patch>>(new Map());
+
+export function setWritePatch(toolCallId: string, patch: Patch | undefined): void {
+	const next = new Map(writes());
+	if (patch) next.set(toolCallId, patch);
+	else next.delete(toolCallId);
+	writes.set(next);
 }
 
-export function clearWriteSnapshot(path: string, newText: string): void {
-	const entries = pendingWrites.get(path);
-	entries?.delete(newText);
-	if (entries?.size === 0) pendingWrites.delete(path);
+function expanded(props: Props, term: Record<string, unknown>): boolean {
+	return props.collapsed === undefined ? term.expanded === true : props.collapsed !== true;
 }
 
-function object(value: unknown): RecordValue {
-	return value !== null && typeof value === "object" ? value as RecordValue : {};
-}
-
-function pathOf(args: RecordValue): string {
-	return typeof args.file_path === "string" ? args.file_path : typeof args.path === "string" ? args.path : "";
-}
-
-function plain(text: string): string {
-	return text.replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, "").replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "");
-}
-
-function rows(patch: Patch, width: number, scope: Scope): readonly string[] {
-	let rendered: readonly string[];
-	try {
-		rendered = Delta.render(patch.patch, Math.max(1, width), patch.cwd);
-	} catch (error) {
-		// SafeToolRenderer otherwise catches exceptions and silently restores the
-		// native body. Keep the actual Delta failure visible in the tool card.
-		return [scope.theme.fg("error", `Delta: ${String(error)}`)];
-	}
-	const limit = scope.preview
-		? scope.options.expanded ? previewWindowRows() : Math.min(PREVIEW_LIMITS.EXPANDED_LINES, previewWindowRows())
-		: scope.options.expanded ? Infinity : PREVIEW_LIMITS.DIFF_COLLAPSED_LINES;
-	if (rendered.length <= limit) return rendered;
-	const hidden = rendered.length - limit;
-	const hint = scope.theme.fg("dim", `… (${hidden} more Delta rows) ${formatExpandHint(scope.theme)}`);
-	return scope.preview ? [hint, ...rendered.slice(-limit)] : [...rendered.slice(0, limit), hint];
-}
-
-function token(scope: Scope, patch: Patch, reserved = ""): string {
-	for (const [key, existing] of scope.tokens) {
-		if (existing.patch === patch.patch && existing.cwd === patch.cwd) return key;
-	}
-	// One printable cell survives even a narrow source-code preview. Tokens are
-	// display-local and disappear before the frame is laid out or copied.
-	for (let code = 0xe000; code <= 0xf8ff; code++) {
-		const key = String.fromCharCode(code);
-		if (!scope.tokens.has(key) && !reserved.includes(key)) {
-			scope.tokens.set(key, patch);
-			return key;
-		}
-	}
-	throw new Error("Delta display has too many independent patches");
-}
-
-function replaceTokens(lines: readonly string[], width: number, scope: Scope, framed = false): readonly string[] {
-	let changed = false;
-	const output: string[] = [];
-	for (const line of lines) {
-		const text = plain(line);
-		let replacement: Patch | undefined;
-		for (const [key, patch] of scope.tokens) {
-			if (text.includes(key)) { replacement = patch; break; }
-		}
-		if (replacement) {
-			changed = true;
-			// read's code-cell renderer calls renderOutputBlock directly, unlike
-			// ToolCard. Replace its marker after layout but retain both frame rails.
-			const rail = scope.theme.boxRound.vertical;
-			const left = framed ? line.indexOf(rail) : -1;
-			const right = framed ? line.lastIndexOf(rail) : -1;
-			if (left >= 0 && right > left && text.trimStart().startsWith(rail)) {
-				const innerWidth = Math.max(1, width - 4);
-				const prefix = line.slice(0, left + rail.length);
-				const suffix = scope.theme.fg("borderMuted", line.slice(right));
-				for (const row of rows(replacement, innerWidth, scope)) {
-					output.push(`${prefix} \x1b[0m${row}\x1b[0m${" ".repeat(Math.max(0, innerWidth - visibleWidth(row)))} ${suffix}`);
-				}
-			} else output.push(...rows(replacement, width, scope));
-		} else output.push(line);
-	}
-	if (changed) {
-		// Native compact-diff truncation counted source rows before the marker.
-		// Delta now clamps its own visual rows; do not retain stale native counts.
-		return scope.edit ? output.filter(line => !/^… \(\d+ more (?:hunks|lines)(?:, \d+ more (?:hunks|lines))?\)/.test(plain(line).trim())) : output;
-	}
-	return lines;
-}
-
-function replacePatches(text: string, scope: Scope, sourceRows?: number[]): string {
-	const clean = plain(text);
+/** A patch in tool output; read's model-facing line anchors are dropped. */
+function patchOf(text: string): string | undefined {
+	const clean = Bun.stripANSI(text);
 	const prefixed = /^[ \t]*\d+(?:#[A-Za-z0-9]+)?[:|](?:diff --(?:git|cc|combined) |--- )/m.test(clean);
-	// Undo only read's model-facing anchors. Keep Git's ANSI (color-moved)
-	// otherwise; Delta, not this adapter, owns patch parsing and boundaries.
+	// Keep Git's own ANSI (color-moved) otherwise; Delta owns patch parsing.
 	const patch = prefixed ? clean.replace(/^[ \t]*\d+(?:#[A-Za-z0-9]+)?[:|]/gm, "") : text;
-	if (!Delta.isPatch(prefixed ? patch : clean)) return text;
-	sourceRows?.push(0);
-	return token(scope, { patch }, text);
+	return Delta.isPatch(prefixed ? patch : clean) ? patch : undefined;
 }
 
-function scoped(component: Component | undefined, scope: Scope): Component | undefined {
-	if (!component) return component;
-	// Mutate the returned display component, not a facade: frame markers,
-	// lifecycle hooks and identity used by the transcript remain intact.
-	const render = component.render;
-	component.render = function (width) {
-		const previous = active;
-		active = scope;
-		try { return replaceTokens(render.call(this, width), width, scope, true); }
-		finally { active = previous; }
+function edit(node: Node, props: Props, term: Record<string, unknown>): [Node, Slots] | undefined {
+	const cards = (term.edit as { cards?: readonly EditCard[] } | undefined)?.cards;
+	if (!cards) return undefined;
+	const slots: Slots = new Map();
+	const open = term.expanded === true;
+	const preview: Limit = { rows: open ? previewExpandedRows : previewRows, tail: true, above: true };
+	const result = open ? Limit.all : Limit.head(resultRows);
+	// The card's diff text is omp's compact `+12|line` form (or a unified patch).
+	const mark = (diff: string, path: string | undefined, limit: Limit) => {
+		const patch = Delta.compact(diff, path ?? "");
+		return patch ? slot(slots, { patch }, limit, diff) : diff;
 	};
-	return component;
+	const body = (card: EditCard) => card.body?.map((item): EditItem => {
+		if ((item.k === "diff" || item.k === "stream") && item.diff) {
+			return { ...item, diff: mark(item.diff, item.path, item.k === "diff" ? result : preview) };
+		}
+		// A streaming `diff` argument before its `op` arrives.
+		if (item.k === "text" && item.text && (Delta.isPatch(item.text) || /^[+ -]\s*\d+\|/m.test(item.text))) {
+			return { k: "stream", diff: mark(item.text, card.path, preview), path: card.path };
+		}
+		if (item.k === "files" && item.files) {
+			return { ...item, files: item.files.map(file => file.diff && !file.error ? { ...file, diff: mark(file.diff, file.path, preview) } : file) };
+		}
+		return item;
+	});
+	const changed = cards.map(card => ({ ...card, body: body(card) }));
+	if (!slots.size) return undefined;
+	return [withProps(node, { ...props, term: { ...term, edit: { ...(term.edit as object), cards: changed } } }), slots];
 }
 
-function snapshotPatch(details: RecordValue, fallbackPath: string): Patch | undefined {
-	if (details.snapshotsPruned || details.isError) return undefined;
-	const old = typeof details.oldText === "string" ? details.oldText : undefined;
-	const next = typeof details.newText === "string" ? details.newText : undefined;
-	if (!(old !== undefined && next !== undefined || details.op === "create" && next !== undefined || details.op === "delete" && old !== undefined)) return undefined;
-	return { patch: Delta.snapshots(old, next, details.path ?? fallbackPath, details.sourcePath) };
-}
-
-function editCall(renderer: ToolRenderer, argsValue: unknown, options: Options, theme: Theme): Component | undefined {
-	const args = object(argsValue);
-	const context = object(options.renderContext);
-	const input = typeof args.input === "string" ? args.input : typeof args._input === "string" ? args._input : undefined;
-	const previewPath = pathOf(args) || object(args.edits?.[0]).path ||
-		(input ? getEditInputPaths(input, context.editMode)[0] : undefined) || "";
-	const scope: Scope = { tokens: new Map(), options, theme, preview: true, edit: true };
-	const asToken = (diff: string, path: string) => token(scope, { patch: Delta.compact(diff, path) }, diff);
-	const previews = Array.isArray(context.perFileDiffPreview) ? context.perFileDiffPreview.map((preview: RecordValue) =>
-		preview.diff && !preview.error ? { ...preview, diff: asToken(preview.diff, preview.path ?? previewPath) } : preview) : undefined;
-	let changedArgs = args;
-	if (typeof args.previewDiff === "string" && args.previewDiff) changedArgs = { ...args, previewDiff: asToken(args.previewDiff, previewPath) };
-	else if (typeof args.diff === "string" && (args.op || Delta.isPatch(args.diff) || /^[+ -]\s*\d+\|/m.test(args.diff))) changedArgs = { ...args, diff: asToken(args.diff, previewPath) };
-	else if (typeof context.editDiffPreview?.diff === "string") changedArgs = { ...args, previewDiff: asToken(context.editDiffPreview.diff, previewPath) };
-	const changedOptions = Object.create(options) as Options;
-	changedOptions.renderContext = { ...context, ...(previews ? { perFileDiffPreview: previews } : {}) };
-	return scoped(renderer.renderCall(changedArgs, changedOptions, theme), scope);
-}
-
-function editResult(renderer: ToolRenderer, result: Result, options: Options, theme: Theme, argsValue: unknown): Component | undefined {
-	const args = object(argsValue);
-	const details = object(result.details);
-	const raw = object(options.renderContext?.rawDetails);
-	const scope: Scope = { tokens: new Map(), options, theme, preview: false, edit: true };
-	const records: RecordValue[] = Array.isArray(raw.perFileResults) ? raw.perFileResults : Array.isArray(details.perFileResults) ? details.perFileResults : [Object.keys(raw).length ? raw : details];
-	const withDiff = (item: RecordValue, authoritative: RecordValue) => {
-		if (item.isError || result.isError) return item;
-		if (item.diff) return item;
-		const patch = snapshotPatch(authoritative, pathOf(args));
-		return patch?.patch ? { ...item, diff: patch.patch } : item;
-	};
-	const changedDetails = Array.isArray(details.perFileResults)
-		? { ...details, perFileResults: details.perFileResults.map((item: RecordValue, index: number) => withDiff(item, records[index] ?? item)) }
-		: withDiff(details, records[0] ?? details);
-	const changedOptions = Object.create(options) as Options;
-	changedOptions.renderContext = {
-		...options.renderContext,
-		renderDiff(diff: string, settings?: { filePath?: string }) {
-			const path = settings?.filePath ?? pathOf(args);
-			const record = records.find(item => item.path === path || item.sourcePath === path) ?? (records.length === 1 ? records[0] : undefined);
-			const patch = record && snapshotPatch(record, path);
-			return token(scope, patch ?? { patch: Delta.compact(record?.diff || object(options.renderContext?.editDiffPreview).diff || diff, path) }, diff);
-		},
-	};
-	return scoped(renderer.renderResult({ ...result, details: result.details === undefined ? undefined : changedDetails }, changedOptions, theme, argsValue), scope);
-}
-
-function writeScope(options: Options, theme: Theme, argsValue: unknown, result?: Result): Scope | undefined {
-	const args = object(argsValue);
-	if (result?.isError || typeof args.content !== "string") return undefined;
-	const path = pathOf(args);
-	if (!path || /^[a-z][a-z0-9+.-]*:\/\//i.test(path)) return undefined;
-	const persisted = object(object(result?.details).deltaDiff);
-	const patch: Patch | undefined = typeof persisted.patch === "string"
-		? { patch: persisted.patch, cwd: persisted.cwd }
-		: result ? undefined : pendingWrites.get(path)?.get(args.content);
+function write(node: Node, props: Props, term: Record<string, unknown>): [Node, Slots] | undefined {
+	if (props.name !== "write" || term.path === undefined || props.status === "error" || props.tone === "error") return undefined;
+	const patch = typeof props.key === "string" ? writes().get(props.key) : undefined;
 	if (!patch) return undefined;
-	return { tokens: new Map(), options, theme, preview: !result, write: { patch, result, args } };
+	const children = node.children();
+	const index = children.findIndex(child => child.kind === "code");
+	if (index < 0) return undefined;
+	const code = children[index]!;
+	const open = term.expanded === true;
+	const limit = open ? Limit.all : term.call === true ? Limit.tail(previewRows) : Limit.head(resultRows);
+	const slots: Slots = new Map();
+	const key = slot(slots, patch, limit, code.props().text);
+	return [withChildren(node, children.with(index, withProps(code, { ...code.props(), text: key }))), slots];
 }
 
-function writeBlock(options: OutputBlockOptions, width: number, scope: Scope): OutputBlockOptions {
-	const write = scope.write!;
-	const existing = options.sections?.[0]?.lines ?? [];
-	const content: string[] = [];
-	const result = write.result;
-	const progress = result?.content.find(block => block.type === "text")?.text;
-	if (result && scope.options.isPartial && progress && existing.length) content.push(existing[0]!);
-	content.push(...rows(write.patch, width, scope));
-	if (!result) {
-		const streaming = existing.findLast(line => plain(line).includes("(streaming)"));
-		if (streaming) content.push(streaming);
-	} else if (!scope.options.isPartial && object(result.details).diagnostics) {
-		const diagnostics = formatDiagnostics(object(result.details).diagnostics!, scope.options.expanded, scope.theme,
-			path => scope.theme.getLangIcon(getLanguageFromPath(path)));
-		content.push(...diagnostics.trimStart().split("\n"));
+/** Depth-first path to the first descendant `match` accepts, as the host's keyed lookups find it. */
+function pathTo(node: Node, match: (node: Node) => boolean): Node[] | undefined {
+	for (const child of node.children()) {
+		if (match(child)) return [child];
+		const rest = pathTo(child, match);
+		if (rest) return [child, ...rest];
 	}
-	return { ...options, sections: [{ ...options.sections?.[0], lines: content }, ...(options.sections?.slice(1) ?? [])] };
+	return undefined;
 }
 
-function textResult(renderer: ToolRenderer, result: Result, options: Options, theme: Theme, args: unknown): Component | undefined {
-	const scope: Scope = { tokens: new Map(), options, theme, preview: false };
-	const content = result.content.map(block => block.type === "text" && typeof block.text === "string"
-		? { ...block, text: replacePatches(block.text, scope) } : block);
-	let details = result.details;
-	const display = object(object(details).displayContent);
-	if (typeof display.text === "string") {
-		const sourceRows: number[] = [];
-		const text = replacePatches(display.text, scope, sourceRows);
-		if (text !== display.text) {
-			const lineNumbers = sourceRows.map(index => display.lineNumbers ? display.lineNumbers[index] ?? null : (display.startLine ?? 1) + index);
-			details = { ...object(details), displayContent: { ...display, text, lineNumbers } };
-		}
-	}
-	const context = options.renderContext;
-	let changedOptions = options;
-	if (typeof context?.output === "string") {
-		const output = replacePatches(context.output, scope);
-		if (output !== context.output) {
-			changedOptions = Object.create(options) as Options;
-			changedOptions.renderContext = { ...context, output };
-		}
-	}
-	if (!scope.tokens.size) return renderer.renderResult(result, options, theme, args);
-	return scoped(renderer.renderResult({ ...result, content, details }, changedOptions, theme, args), scope);
+function replacePath(node: Node, [child, ...rest]: readonly Node[], replacement: Node): Node {
+	const children = node.children();
+	return withChildren(node, children.with(children.indexOf(child!), rest.length ? replacePath(child!, rest, replacement) : replacement));
+}
+
+function bash(node: Node, props: Props, term: Record<string, unknown>): [Node, Slots] | undefined {
+	if (term.result !== true) return undefined;
+	const path = pathTo(node, child => child.key() === "output");
+	const output = path?.at(-1);
+	const text = output?.props().text;
+	const patch = typeof text === "string" ? patchOf(text) : undefined;
+	if (!path || !output || !patch) return undefined;
+	const tail = Math.min(typeof term.previewLines === "number" ? term.previewLines : outputRows, outputRows);
+	const slots: Slots = new Map();
+	const key = slot(slots, { patch }, expanded(props, term) ? Limit.all : Limit.tail(tail), text);
+	return [replacePath(node, path, withProps(output, { ...output.props(), text: key })), slots];
+}
+
+function read(node: Node, props: Props, term: Record<string, unknown>): [Node, Slots] | undefined {
+	if (term.phase !== "code" || typeof term.content !== "string") return undefined;
+	const patch = patchOf(term.content);
+	if (!patch) return undefined;
+	const slots: Slots = new Map();
+	const key = slot(slots, { patch }, expanded(props, term) ? Limit.all : Limit.head(readRows), term.content);
+	// Line numbers and highlighting would only decorate the placeholder row.
+	const { language: _language, startLine: _startLine, lineNumbers: _lineNumbers, ...rest } = term;
+	return [withProps(node, { ...props, term: { ...rest, content: key } }), slots];
+}
+
+// `margin`: blank cells between a card's rails and its content.
+const adapters: Record<string, Adapter> = {
+	edit: { adapt: edit, margin: 0 },
+	write: { adapt: write, margin: 1 },
+	bash: { adapt: bash, margin: 1 },
+	read: { adapt: read, margin: 1 },
+};
+
+function paintTool(host: Painter): Painter {
+	return (node, cx) => {
+		const props = node.props();
+		const term = props.term;
+		const look = term?.look ?? props.name;
+		const adapter = typeof look === "string" ? adapters[look] : undefined;
+		// Compact (presenter) rows and height-bounded previews draw no body.
+		if (!term || !adapter || term.compact || cx.height !== undefined) return host(node, cx);
+		const adapted = adapter.adapt(node, props, term);
+		return adapted ? splice(host(adapted[0], cx), adapted[1], cx, adapter.margin) : host(node, cx);
+	};
 }
 
 export function installToolDiffs(): void {
-	if (installed) return;
-	installed = true;
-	const renderBlock = CachedOutputBlock.prototype.render;
-	CachedOutputBlock.prototype.render = function (options, theme) {
-		const scope = active;
-		if (!scope || (!scope.write && scope.tokens.size === 0)) return renderBlock.call(this, options, theme);
-		const width = outputBlockContentWidth(options.width, options.contentPaddingLeft, options.contentPaddingRight);
-		const transformed = scope.write ? writeBlock(options, width, scope) : {
-			...options,
-			sections: options.sections?.map(section => ({ ...section, lines: replaceTokens(section.lines, width, scope) })),
-		};
-		// A themed card background rewrites every Delta SGR reset and changes
-		// its default/unchanged cells. Let Delta own the complete body palette.
-		return renderBlock.call(this, { ...transformed, applyBg: false }, theme);
-	};
-	for (const [name, renderer] of Object.entries(toolRenderers)) {
-		toolRenderers[name] = {
-			...renderer,
-			renderCall(args, options, theme) {
-				if (name === "edit" || name === "apply_patch") return editCall(renderer, args, options, theme);
-				const component = renderer.renderCall(args, options, theme);
-				const scope = name === "write" ? writeScope(options, theme, args) : undefined;
-				return scope ? scoped(component, scope) : component;
-			},
-			renderResult(result, options, theme, args) {
-				if (name === "edit" || name === "apply_patch") return editResult(renderer, result, options, theme, args);
-				const scope = name === "write" ? writeScope(options, theme, args, result) : undefined;
-				if (scope) return scoped(renderer.renderResult(result, options, theme, args), scope);
-				return textResult(renderer, result, options, theme, args);
-			},
-		};
-	}
+	wrapPainter("tool", "omp.tool", paintTool, true);
 }
