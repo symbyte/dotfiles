@@ -1,0 +1,10 @@
+{
+  "$schema": "./node_modules/oxlint/configuration_schema.json",
+  "categories": { "correctness": "off" },
+  "plugins": [],
+  "jsPlugins": [{ "name": "react-effect-ban", "specifier": "./plugin.js" }],
+  "rules": {
+    "react-effect-ban/no-effect-use": "error",
+    "react-effect-ban/no-module-load": "error"
+  }
+}

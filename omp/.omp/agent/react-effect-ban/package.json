@@ -1,0 +1,10 @@
+{
+  "name": "react-effect-ban",
+  "private": true,
+  "type": "module",
+  "description": "Enforces the React effect ban in ~/.omp/agent/AGENTS.md on omp sessions",
+  "scripts": { "test": "bun test" },
+  "devDependencies": {
+    "oxlint": "1.95.0"
+  }
+}
