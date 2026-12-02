@@ -4,8 +4,8 @@ User-level Pi TypeScript extension for OMP's row-rendered interactive TUI. Insta
 
 The split starts open on launch and when creating a new session, provided the terminal has at least 40 columns. You can still close it with Alt+Shift+M or `/conversation-split`. It initially creates equal-width panes separated by a draggable vertical divider:
 
-- Left: the existing editor and status area, tool calls/results, thinking, errors, custom messages, and other non-conversation output, in transcript order.
-- Right: user messages and assistant text, including live streaming updates, in conversation order. These messages are hidden from the left while the split is open.
+- Left: tool calls/results, errors, custom messages, and other non-conversation output, in transcript order. While thinking is hidden, its `✻ Thinking` pulse stays here.
+- Right: user messages, assistant text and, when thinking is shown, the assistant's thinking traces, including live streaming updates, in conversation order, with the existing editor and status area directly under them. These are hidden from the left while the split is open.
 
 Closing the split restores the normal full-width transcript and native terminal scrollback. This is display-only: persisted session messages and provider context are unchanged.
 
@@ -18,7 +18,7 @@ Closing the split restores the normal full-width transcript and native terminal 
 | Alt+PageUp / Alt+PageDown | Scroll conversation history / toward the live tail |
 | Alt+Shift+PageUp / Alt+Shift+PageDown | Scroll activity history / toward the live tail |
 
-While split, scroll with the wheel/trackpad over the pane you want to browse, or use its pane-scrolling keys. Each pane keeps a separate scroll offset, and scrolling either leaves the other unchanged. Both are bounded views of the retained semantic transcript; native terminal scrollback is rebuilt when you close the split. The editor stays in the left pane while browsing history. Hold Shift while dragging for native text selection. Existing tool expansion controls still apply. Opening requires at least 40 terminal columns.
+While split, scroll with the wheel/trackpad over the pane you want to browse, or use its pane-scrolling keys. Each pane keeps a separate scroll offset, and scrolling either leaves the other unchanged. Both are bounded views of the retained semantic transcript; native terminal scrollback is rebuilt when you close the split. The editor stays under the conversation pane while browsing history. Hold Shift while dragging for native text selection. Existing tool expansion controls still apply. Opening requires at least 40 terminal columns.
 
 Drag the `│` separator with the left mouse button to resize both panes live; release to finish. Each pane keeps at least 20 columns when the terminal has room (the minimum adapts in smaller terminals). The chosen proportion survives terminal resizing and closing/reopening the split during the current OMP run; it is not saved across restarts. Wheel hit-testing follows the moved divider. Ordinary pane clicks, modified clicks, and native Shift-drag selection do not resize it; overlays retain pointer ownership.
 
