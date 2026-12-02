@@ -116,8 +116,8 @@ Then sign out and back in.
 ### Layout & Resize
 | Key | Action |
 |-----|--------|
-| `Alt+/` | Cycle layout |
-| `Alt+,` | Toggle monocle |
+| `Alt+Shift+Ctrl+Win+/` | Cycle layout |
+| `Alt+Shift+Ctrl+Win+,` | Toggle monocle |
 | `Alt+Shift+Ctrl+-` | Resize smaller |
 | `Alt+Shift+Ctrl+=` | Resize larger |
 
