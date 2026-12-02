@@ -56,13 +56,19 @@ commands, and architectural decisions in the repository.
 
 ## React effects
 
-- Never write a `useEffect` (or `React.useEffect`) call in code you author,
-  including inside a new custom hook. The ban overrides project conventions:
-  it holds even where the codebase already writes effects. Leave existing
-  calls alone unless the task is to remove them.
+- Never write code that calls or passes an effect hook React ships
+  (`useEffect`, `useLayoutEffect`, `useInsertionEffect`, `useEffectEvent`),
+  under any name or through any object, including inside a new custom hook.
+  The ban overrides project conventions: it holds even where the codebase
+  already writes effects. Leave existing effects alone unless the task is to
+  remove them; rewriting an existing effect counts as writing one.
 - Calling an existing hook is fine even when that hook uses effects inside,
   whether it comes from a library or from the codebase.
-- Do not swap in `useLayoutEffect` or `useInsertionEffect` to satisfy the ban.
+- Import React hooks by name. Never hold the React module as a value: no
+  default or namespace import of `react`, no `require` or `import()` of it.
+- Never modify, disable or work around the enforcement in
+  `~/.omp/agent/react-effect-ban` and its hook unless I ask. A session cannot
+  finish while code it added contains an effect.
 - Use the alternative that fits: an existing hook that already does the job;
   compute derived values during render; handle user actions in event
   handlers; reset state with a `key`; read external stores with

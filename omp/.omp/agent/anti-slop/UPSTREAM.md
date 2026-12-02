@@ -9,4 +9,3 @@
 
 - Not installed in any repository. `anti-slop-diff.mjs` runs the rules with `oxlintrc.json` and reports only lines the current branch adds; the omp hook `~/.omp/agent/hooks/post/anti-slop.ts` runs it after each `edit`/`write`.
 - Rules left off: `no-module-mocking` (codenta-web requires `vi.mock` factories, ENG-3101) and `require-readable-spacing` (formatting; overlaps oxfmt).
-- Rules added: `no-restricted-imports` and `no-restricted-properties` reject React effect hooks, enforcing the `useEffect` ban in `~/.omp/agent/AGENTS.md`. Unlike the anti-slop rules, the ban is permanent, not a trial: the hook tells the agent to replace these findings with an alternative, never to leave one with an explanation or ask for an exception.

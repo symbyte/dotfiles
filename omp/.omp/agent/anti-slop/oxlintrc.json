@@ -4,18 +4,6 @@
   "plugins": ["oxc"],
   "jsPlugins": [{ "name": "anti-slop", "specifier": "./plugin/index.ts" }],
   "rules": {
-    "no-restricted-imports": ["error", {
-      "paths": [{
-        "name": "react",
-        "importNames": ["useEffect", "useLayoutEffect", "useInsertionEffect"],
-        "message": "Effects are banned in code you author (~/.omp/agent/AGENTS.md, React effects); calling an existing hook that uses one is fine. Use an existing hook, derive in render, an event handler, a key, useSyncExternalStore, the data layer or a ref callback."
-      }]
-    }],
-    "no-restricted-properties": ["error",
-      { "object": "React", "property": "useEffect", "message": "Effects are banned in generated code (~/.omp/agent/AGENTS.md, React effects)." },
-      { "object": "React", "property": "useLayoutEffect", "message": "Effects are banned in generated code (~/.omp/agent/AGENTS.md, React effects)." },
-      { "object": "React", "property": "useInsertionEffect", "message": "Effects are banned in generated code (~/.omp/agent/AGENTS.md, React effects)." }
-    ],
     "oxc/no-accumulating-spread": "error",
     "anti-slop/no-array-filter-map": "error",
     "anti-slop/no-reduce-accumulator-copy": "error",

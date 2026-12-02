@@ -1,4 +1,5 @@
-import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { realpathSync } from "node:fs";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { extname, join } from "node:path";
 
@@ -36,19 +37,25 @@ const normalize = (code: string): string =>
 	code.replace(/\s+/g, "").replace(/[;,](?=[)\]}])/g, "").replaceAll("'", '"');
 
 /** Ban findings for each source, in input order. */
-export const lint = (sources: readonly Source[]): Finding[][] => {
+export const lint = async (sources: readonly Source[]): Promise<Finding[][]> => {
 	if (sources.length === 0) return [];
-	const dir = mkdtempSync(join(tmpdir(), "react-effect-ban-"));
+	const dir = await mkdtemp(join(tmpdir(), "react-effect-ban-"));
 	try {
-		const files = sources.map((source, index) => {
-			const file = `${index}${extname(source.name)}`;
-			writeFileSync(join(dir, file), inertDirectives(source.text));
-			return file;
+		const files = sources.map((source, index) => `${index}${extname(source.name)}`);
+		await Promise.all(files.map((file, index) => writeFile(join(dir, file), inertDirectives(sources[index].text))));
+		const run = Bun.spawn([oxlint, "-c", config, "--disable-nested-config", "--format", "json", ...files], {
+			cwd: dir,
+			stdout: "pipe",
+			stderr: "pipe",
 		});
-		const run = Bun.spawnSync([oxlint, "-c", config, "--disable-nested-config", "--format", "json", ...files], { cwd: dir });
-		if (run.exitCode !== 0 && run.exitCode !== 1) throw new Error(`oxlint exited ${run.exitCode}: ${run.stderr.toString().trim()}`);
+		const [stdout, stderr, exitCode] = await Promise.all([
+			new Response(run.stdout).text(),
+			new Response(run.stderr).text(),
+			run.exited,
+		]);
+		if (exitCode !== 0 && exitCode !== 1) throw new Error(`oxlint exited ${exitCode}: ${stderr.trim()}`);
 		// SAFETY: the shape of oxlint 1.95's `--format json` output, pinned in package.json.
-		const report = JSON.parse(run.stdout.toString()) as OxlintReport;
+		const report = JSON.parse(stdout) as OxlintReport;
 		const bytes = sources.map(source => Buffer.from(source.text));
 		const findings = sources.map((): Finding[] => []);
 		for (const diagnostic of report.diagnostics) {
@@ -71,6 +78,6 @@ export const lint = (sources: readonly Source[]): Finding[][] => {
 		}
 		return findings;
 	} finally {
-		rmSync(dir, { recursive: true, force: true });
+		await rm(dir, { recursive: true, force: true });
 	}
 };

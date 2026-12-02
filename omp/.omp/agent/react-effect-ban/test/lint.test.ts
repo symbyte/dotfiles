@@ -1,7 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import { lint } from "../lint.ts";
 
-const kindsIn = (text: string, name = "case.tsx"): string[] => lint([{ name, text }])[0].map(finding => finding.kind);
+const kindsIn = async (text: string): Promise<string[]> =>
+	(await lint([{ name: "case.tsx", text }]))[0].map(finding => finding.kind);
 
 describe("flags every route to an effect hook", () => {
 	test.each([
@@ -25,8 +26,8 @@ describe("flags every route to an effect hook", () => {
 		["eslint disable comment", "// eslint-disable-next-line\nwindow.React.useEffect(() => {});", ["use"]],
 		["oxlint blanket disable", "/* oxlint-disable */\nLib.useEffect(() => {});", ["use"]],
 		["destructured from require", 'const { useEffect } = require("react");', ["use", "load"]],
-	])("%s", (_case, code, expected) => {
-		expect(kindsIn(code).sort()).toEqual([...expected].sort());
+	])("%s", async (_case, code, expected) => {
+		expect((await kindsIn(code)).sort()).toEqual([...expected].sort());
 	});
 });
 
@@ -38,18 +39,20 @@ describe("allows code that only depends on effects", () => {
 		["type-only namespace import", 'import type * as React from "react";\nlet node: React.ReactNode;'],
 		["type-only named import", 'import { type ReactNode } from "react";'],
 		["shadowed name", 'import { useEffect } from "react";\nfunction f(useEffect: () => void) { useEffect(); }'],
-	])("%s", (_case, code) => {
-		expect(kindsIn(code)).toEqual([]);
+	])("%s", async (_case, code) => {
+		expect(await kindsIn(code)).toEqual([]);
 	});
 });
 
-test("an unparsable file is reported instead of passing silently", () => {
-	expect(kindsIn("const = ;")).toEqual(["unparsable"]);
+test("an unparsable file is reported instead of passing silently", async () => {
+	expect(await kindsIn("const = ;")).toEqual(["unparsable"]);
 });
 
-test("keys ignore formatting and locate code after multi-byte text", () => {
-	const [compact] = lint([{ name: "a.tsx", text: 'const s = "héllo";\nLib.useEffect(() => { go(); }, [a]);' }]);
-	const [spread] = lint([{ name: "b.tsx", text: "Lib.useEffect(\n  () => {\n    go()\n  },\n  [a,],\n);" }]);
-	expect(compact[0].key).toBe(spread[0].key);
-	expect(compact[0].excerpt).toBe("Lib.useEffect(() => { go(); }, [a])");
+test("keys ignore formatting and locate code after multi-byte text", async () => {
+	const [[compact], [spread]] = await lint([
+		{ name: "a.tsx", text: 'const s = "héllo";\nLib.useEffect(() => { go(); }, [a]);' },
+		{ name: "b.tsx", text: "Lib.useEffect(\n  () => {\n    go()\n  },\n  [a,],\n);" },
+	]);
+	expect(compact.key).toBe(spread.key);
+	expect(compact.excerpt).toBe("Lib.useEffect(() => { go(); }, [a])");
 });
