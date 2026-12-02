@@ -15,7 +15,6 @@ focus_pane_up = ["prefix+k", "alt+k", "alt+up"]
 focus_pane_right = ["prefix+l", "alt+l", "alt+right"]
 new_tab = ["prefix+c", "alt+t"]
 split_vertical = ["prefix+v", "alt+n"]
-split_horizontal = ["prefix+minus", "alt+minus"]
 close_pane = ["prefix+x", "alt+x"]
 zoom = ["prefix+z", "alt+space"]
 # WezTerm on Windows sends Alt+[ and Alt+] as Shift+F11/F12; see .wezterm.lua.
