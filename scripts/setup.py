@@ -14,7 +14,7 @@ import uuid
 ROOT = Path(__file__).resolve().parent.parent
 PACKAGES = (
     "alacritty", "bash", "bin", "claude", "fd", "gh", "gitconfig", "glow",
-    "graphite", "homebrew", "kitty", "lazygit", "local-bin", "nvim", "omp",
+    "graphite", "herdr", "homebrew", "kitty", "lazygit", "local-bin", "nvim", "omp",
     "pgcli", "starship", "vite-plus", "wezterm", "zsh",
 )
 KOMOREBI_FILES = ("komorebi.json", "komorebi.ahk", "komorebi.bar.json", "applications.json")
