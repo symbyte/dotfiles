@@ -129,6 +129,26 @@ update Linear statuses, copy environment files, install dependencies, or build.
 `--workspace SLUG` to override the defaults. Keep `/WT/` in the target repository's
 local `.git/info/exclude` so nested worktrees do not appear as untracked files.
 
+Run `dev` from any directory to pick one of those worktrees (any registered
+worktree inside `codenta-web`, such as `WT/` and `.worktrees/`) with fzf. The
+Zellij session is named after the worktree directory. A live or exited session
+with that name is attached or resurrected unchanged; otherwise `dev` creates one
+with the `dev` layout, with layout panes and later panes rooted in the worktree.
+Inside Zellij it switches sessions instead of nesting.
+
+The `dev` layout starts Neovim through `dev-nvim` and OMP with `--continue`.
+`dev-nvim` loads the worktree's persistence.nvim session and, when the branch has
+a pull request, opens it with Octo in a last tab without taking focus; Octo tabs
+are left out of the saved session because they are reopened on every start.
+Zellij saves each pane's running command line (for Neovim, the one `dev-nvim`
+execs), so a resurrected session does the same and resumes the worktree's most
+recent OMP conversation. Either starts fresh when nothing was saved.
+Persistence.nvim saves automatically on exit, per directory and branch, except
+when Neovim was started on files: one-off editors (OMP prompts, Zellij
+scrollback, git messages) open `/tmp` files in the worktree and would otherwise
+replace its session with them. Resurrected panes stay suspended until you press
+Enter, as usual for Zellij.
+
 ## Octo PR auto-refresh
 
 Octo polling starts automatically when an issue or PR buffer opens, using its

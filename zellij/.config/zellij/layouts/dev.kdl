@@ -1,0 +1,23 @@
+layout {
+    default_tab_template {
+        pane size=1 borderless=true {
+            plugin location="compact-bar"
+        }
+        children
+        pane size=2 borderless=true {
+            plugin location="status-bar"
+        }
+    }
+
+    tab name="dev" focus=true {
+        // Zellij resurrects panes with their running command lines, so a revived
+        // session restores the worktree's latest OMP conversation; it starts fresh
+        // when nothing was saved here. dev-omp starts the one-shot skill instead
+        // on the first launch in a session `dev` created for a ticket worktree.
+        pane name="OMP" command="dev-omp" focus=true
+    }
+
+    tab name="git" {
+        pane name="lazygit" command="lazygit"
+    }
+}

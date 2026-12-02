@@ -1,177 +1,145 @@
-#!/bin/bash
-# dev - Open a Linear ticket worktree with Claude Code and LazyGit in Zellij
-#
-# This script:
-# 1. Fetches Linear issues and matches them with existing worktrees in ~/projects/wt
-# 2. Presents an fzf picker showing issue number and title
-# 3. Allows entering a custom session name to create a new worktree
-# 4. Creates a Zellij session using the 'dev' layout (~/.config/zellij/layouts/dev.kdl):
-#    - nvim with Octo (left pane)
-#    - Claude Code (top-right pane) - auto-detects PR status via dev-claude
-#    - LazyGit (bottom-right pane)
+#!/usr/bin/env bash
+set -euo pipefail
 
-set -e
+repo="$HOME/projects/codenta/codenta-web"
 
-WT_DIR="$HOME/projects/wt"
-REPO_DIR="$HOME/projects/apricot"
-CACHE_FILE="$HOME/.cache/linear-issues.json"
-CACHE_MAX_AGE=3600  # 1 hour in seconds
-
-# Fetch Linear issues assigned to me
-fetch_linear_issues() {
-    if [[ -z "$LINEAR_API_KEY" ]]; then
-        return 1
-    fi
-
-    curl -s -X POST \
-        -H "Content-Type: application/json" \
-        -H "Authorization: $LINEAR_API_KEY" \
-        -d '{"query": "query { viewer { assignedIssues(first: 100) { nodes { identifier title } } } }"}' \
-        https://api.linear.app/graphql 2>/dev/null
+fail() {
+    printf 'dev: %s\n' "$*" >&2
+    exit 1
 }
 
-# Get cached or fresh Linear issues
-get_linear_issues_cached() {
-    mkdir -p "$(dirname "$CACHE_FILE")"
+new=''
+case "${1:-}" in
+    '') ;;
+    -h|--help)
+        cat <<'USAGE'
+Usage: dev [NAME]
 
-    # Check if cache exists and is fresh
-    if [[ -f "$CACHE_FILE" ]]; then
-        local cache_age=$(($(date +%s) - $(stat -f%m "$CACHE_FILE" 2>/dev/null || echo 0)))
-        if [[ $cache_age -lt $CACHE_MAX_AGE ]]; then
-            cat "$CACHE_FILE"
-            return 0
-        fi
-    fi
+Without NAME: pick a codenta-web worktree (WT/, .worktrees/, ...) with fzf and open
+the Zellij session named after its directory. A live or exited session with that
+name is attached/resurrected as-is; otherwise a new session is created with the
+`dev` layout, rooted in the worktree.
 
-    # Fetch fresh data
-    local data=$(fetch_linear_issues)
-    if [[ -n "$data" ]] && echo "$data" | jq -e '.data.viewer.assignedIssues.nodes' &>/dev/null; then
-        echo "$data" > "$CACHE_FILE"
-        echo "$data"
-    elif [[ -f "$CACHE_FILE" ]]; then
-        # Use stale cache if fetch failed
-        cat "$CACHE_FILE"
-    fi
-}
+With NAME: create the worktree WT/NAME on branch NAME and open a new `dev` session
+named NAME for it. An existing local branch NAME is checked out, else origin/NAME
+is tracked, else NAME branches from a freshly fetched origin/main. Fails when the
+directory, a worktree with that name, or a session with that name already exists.
 
-# Get worktrees with Linear issue info
-get_worktree_issues() {
-    local worktrees=$(ls -1 "$WT_DIR" 2>/dev/null | grep -E '^[a-z]+-[0-9]+$' | grep -v '^pr-' || true)
-
-    if [[ -z "$worktrees" ]]; then
-        return 0
-    fi
-
-    # Try to get Linear issue data
-    local linear_data=$(get_linear_issues_cached 2>/dev/null || echo "")
-
-    for wt in $worktrees; do
-        local identifier=$(echo "$wt" | tr '[:lower:]' '[:upper:]')
-        local title=""
-
-        # Try to get title from Linear data
-        if [[ -n "$linear_data" ]]; then
-            title=$(echo "$linear_data" | jq -r --arg id "$identifier" \
-                '.data.viewer.assignedIssues.nodes[] | select(.identifier == $id) | .title' 2>/dev/null || echo "")
-        fi
-
-        if [[ -n "$title" ]]; then
-            echo -e "$wt\t$identifier: $title"
-        else
-            echo -e "$wt\t$identifier"
-        fi
-    done
-}
-
-# Create a new worktree with the given name
-create_worktree() {
-    local name="$1"
-    local wt_path="$WT_DIR/$name"
-
-    if [[ -d "$wt_path" ]]; then
-        echo "Worktree already exists: $wt_path" >&2
-        return 0
-    fi
-
-    echo "Creating worktree '$name' from staging..." >&2
-
-    # Fetch latest
-    git -C "$REPO_DIR" fetch --prune --quiet
-
-    # Create worktree with new branch from origin/staging
-    git -C "$REPO_DIR" worktree add -b "$name" "$wt_path" origin/staging
-
-    echo "Created worktree at $wt_path" >&2
-}
-
-# Check if session exists
-session_exists() {
-    zellij list-sessions 2>/dev/null | sed 's/\x1b\[[0-9;]*m//g' | grep -q "^${1} "
-}
-
-main() {
-    local issues=$(get_worktree_issues)
-
-    # Use fzf with --print-query to allow custom input
-    local fzf_output
-    if [[ -n "$issues" ]]; then
-        fzf_output=$(echo "$issues" | fzf \
-            --delimiter=$'\t' \
-            --with-nth=2 \
-            --preview-window=hidden \
-            --header='Select worktree or type new session name' \
-            --prompt='Session: ' \
-            --print-query || true)
-    else
-        # No existing worktrees - just prompt for input
-        fzf_output=$(echo "" | fzf \
-            --preview-window=hidden \
-            --header='No worktrees found. Type a session name to create one.' \
-            --prompt='Session: ' \
-            --print-query || true)
-    fi
-
-    # fzf --print-query outputs: line 1 = query, line 2 = selected item (if any)
-    local query=$(echo "$fzf_output" | sed -n '1p')
-    local selected=$(echo "$fzf_output" | sed -n '2p')
-
-    # Determine the session name
-    local session_name
-    if [[ -n "$selected" ]]; then
-        # User selected an existing worktree
-        session_name=$(echo "$selected" | cut -f1)
-    elif [[ -n "$query" ]]; then
-        # User typed a custom name
-        session_name="$query"
-    else
-        # User cancelled
+When the directory name starts with a ticket id (eng-1234-...), a newly created
+session's OMP pane starts the one-shot skill on ENG-1234.
+Works inside Zellij by switching sessions.
+USAGE
         exit 0
+        ;;
+    -*) printf 'dev: unexpected option: %s (see --help)\n' "$1" >&2; exit 2 ;;
+    *) new="$1" ;;
+esac
+(($# <= 1)) || { printf 'dev: too many arguments (see --help)\n' >&2; exit 2; }
+
+for tool in git zellij fzf; do
+    command -v "$tool" >/dev/null || fail "required command not found: $tool"
+done
+repo="$(cd "$repo" && pwd -P)"
+
+declare -A session_state=()
+while IFS= read -r line; do
+    [[ "$line" == *' [Created '* ]] || continue
+    name="${line%% \[Created *}"
+    if [[ "$line" == *'(EXITED'* ]]; then session_state[$name]=exited; else session_state[$name]=live; fi
+done < <(zellij list-sessions --no-formatting 2>/dev/null || true)
+
+paths=()
+branches=()
+mapfile -d '' -t records < <(git -C "$repo" worktree list --porcelain -z)
+for record in "${records[@]}"; do
+    case "$record" in
+        'worktree '*) paths+=("${record#worktree }"); branches+=(detached) ;;
+        'branch '*) branches[${#branches[@]}-1]="${record#branch refs/heads/}" ;;
+    esac
+done
+
+open_session() {
+    local name="$1" dir="$2"
+    if [[ -z "${session_state[$name]:-}" ]]; then
+        # Background creation keeps one path for inside and outside Zellij. Layout panes
+        # inherit this process's cwd; --default-cwd covers panes opened later. Inside Zellij,
+        # ZELLIJ_SESSION_NAME makes --layout add tabs to the current session instead of
+        # creating this one, so the new server must not see the current session's variables.
+        cd "$dir"
+        # dev-omp consumes this marker on its first launch, so only creation starts one-shot.
+        if [[ "$name" =~ ^[Ee][Nn][Gg]-([0-9]+) ]]; then
+            mkdir -p "${XDG_RUNTIME_DIR:-/tmp}/dev-one-shot"
+            printf 'ENG-%s' "${BASH_REMATCH[1]}" >"${XDG_RUNTIME_DIR:-/tmp}/dev-one-shot/$name"
+        fi
+        env -u ZELLIJ -u ZELLIJ_SESSION_NAME -u ZELLIJ_PANE_ID \
+            zellij --layout dev attach --create-background "$name" options --default-cwd "$dir"
     fi
 
-    local wt_path="$WT_DIR/$session_name"
-
-    # Create worktree if it doesn't exist
-    if [[ ! -d "$wt_path" ]]; then
-        create_worktree "$session_name"
+    if [[ -n "${ZELLIJ:-}" ]]; then
+        [[ "$name" == "${ZELLIJ_SESSION_NAME:-}" ]] && exit 0
+        exec zellij action switch-session "$name"
     fi
-
-    # Open or attach to Zellij session
-    cd "$wt_path"
-
-    # Check if node_modules is missing - nvim will trigger pnpm setup via overseer
-    if [[ ! -d "$wt_path/node_modules" ]]; then
-        export NEEDS_PNPM_SETUP=1
-    fi
-
-    if session_exists "$session_name"; then
-        zellij attach "$session_name"
-    elif [[ -n "$ZELLIJ" ]]; then
-        # Inside Zellij - can't create with layout
-        zellij attach -c "$session_name"
-    else
-        # Outside Zellij - create new session with dev layout
-        zellij -n dev -s "$session_name"
-    fi
+    exec zellij attach "$name"
 }
 
-main "$@"
+if [[ -n "$new" ]]; then
+    # NAME is the directory, branch, and session name at once.
+    [[ "$new" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] && git check-ref-format --branch "$new" >/dev/null 2>&1 \
+        || fail "invalid name: $new (letters, digits, '.', '_', '-'; must be a valid branch name)"
+    dir="$repo/WT/$new"
+    [[ -z "${session_state[$new]:-}" ]] || fail "Zellij session $new already exists; run dev without arguments to open it"
+    [[ ! -e "$dir" && ! -L "$dir" ]] || fail "$dir already exists"
+    # The picker names sessions after worktree directories, so they must stay unique.
+    for path in "${paths[@]}"; do
+        [[ "$path" != "$repo"/* || "${path##*/}" != "$new" ]] || fail "worktree $path already uses the name $new"
+    done
+
+    if git -C "$repo" show-ref --verify --quiet "refs/heads/$new"; then
+        git -C "$repo" worktree add "$dir" "$new"
+    else
+        git -C "$repo" fetch --quiet origin
+        if git -C "$repo" show-ref --verify --quiet "refs/remotes/origin/$new"; then
+            git -C "$repo" worktree add --track -b "$new" "$dir" "refs/remotes/origin/$new"
+        else
+            git -C "$repo" worktree add --no-track -b "$new" "$dir" refs/remotes/origin/main
+        fi
+    fi
+    open_session "$new" "$dir"
+fi
+
+# Only worktrees inside the repository; temporary checkouts elsewhere are not issue work.
+declare -A seen=()
+rows=()
+names=()
+dirs=()
+for i in "${!paths[@]}"; do
+    path="${paths[i]}"
+    [[ "$path" == "$repo"/* && -d "$path" ]] || continue
+    name="${path##*/}"
+    # The session name is the directory name, so two worktrees must not share one.
+    if [[ -n "${seen[$name]:-}" ]]; then
+        fail "worktrees share session name $name: ${seen[$name]} and $path"
+    fi
+    seen[$name]="$path"
+    state="${session_state[$name]:-new}"
+    label="$(printf '%-30s %-8s %s' "$name" "$state" "${branches[i]}")"
+    rows+=("${#names[@]}"$'\t'"${label//[$'\t\n']/ }")
+    names+=("$name")
+    dirs+=("$path")
+done
+if ((${#names[@]} == 0)); then
+    printf 'No worktrees found in %s\n' "$repo"
+    exit 0
+fi
+
+status=0
+picked="$(printf '%s\n' "${rows[@]}" | fzf --no-multi --delimiter=$'\t' --with-nth=2.. \
+    --layout=reverse --border --prompt='Worktree: ' \
+    --header='Enter: open session (new = create with dev layout) | Esc: cancel')" || status=$?
+case "$status" in
+    0) ;;
+    1|130) exit 0 ;;
+    *) exit "$status" ;;
+esac
+index="${picked%%$'\t'*}"
+open_session "${names[index]}" "${dirs[index]}"
