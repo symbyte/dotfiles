@@ -17,9 +17,9 @@ It defines `candidates`, `transcript`, `failed_steps`, `facts`, `rules_at`, `sav
 
 ## Score
 
-Inputs: `project` (a session's working directory, or `"*"` for all), `since`, `min_idle_hours` (default 2; 0 when the caller knows the sessions are finished).
+Inputs: `project` (a session's working directory, or `"*"` for all), `since` and `until` (a time window; either may be omitted), `min_idle_hours` (default 2; 0 when the caller knows the sessions are finished).
 
-1. `todo = await candidates(project=..., since=..., min_idle_hours=...)`. Nothing to score: say so and stop.
+1. `todo = await candidates(project=..., since=..., until=..., min_idle_hours=...)`. Nothing to score: say so and stop.
 2. Read the four rubrics in `scorers/` (`efficiency.md`, `code-quality.md`, `procedure-compliance.md`, `verbosity.md`). Follow them exactly.
 3. For each session, gather:
    - `t = await transcript(id)`; when `t["omitted"]` is large, zoom with `archive.transcript(id, turns=[a, b], budget=...)` before judging a part you cannot see.
@@ -46,7 +46,7 @@ Inputs: `project` (a session's working directory, or `"*"` for all), `since`, `m
 
    `code_quality` is `insufficient_evidence` (score `null`) unless the session shows the code change.
 5. More than 5 sessions: hand them to `task` subagents, 5 sessions each, all in one batch. Give each subagent this skill's path, its session ids, and the inputs; each loads the helper and saves its own records.
-6. Finish with `len(await candidates(project=..., since=..., min_idle_hours=...))` as the count still unscored, and report scored and remaining counts. Running unattended (the `agent-scorecard` command), ask no questions and end with the line `SCORECARD-RESULT: scored=<n> remaining=<m>`.
+6. Finish with `len(await candidates(project=..., since=..., until=..., min_idle_hours=...))` as the count still unscored, and report scored and remaining counts. Running unattended (the `agent-scorecard` command), ask no questions and end with the line `SCORECARD-RESULT: scored=<n> remaining=<m>`.
 
 ## Review
 

@@ -3,8 +3,8 @@ set -euo pipefail
 
 usage() {
     cat <<'USAGE'
-Usage: agent-scorecard score [--project PATH] [--since WHEN] [--min-idle HOURS]
-                             [--model MODEL] [--max-time DURATION]
+Usage: agent-scorecard score [--project PATH] [--since WHEN] [--until WHEN]
+                             [--min-idle HOURS] [--model MODEL] [--max-time DURATION]
 
 Score OMP conversations that have no score yet with the agent-scorecard skill, in a
 headless `omp -p` run that saves no session of its own. Exits 0 only when the run
@@ -13,6 +13,7 @@ reports every selected conversation scored. Scores and the run's output go to
 
   --project PATH      Only conversations whose working directory is PATH (default: all)
   --since WHEN        Only conversations active since WHEN (e.g. 2026-10-01, 8d)
+  --until WHEN        Only conversations active before WHEN
   --min-idle HOURS    Skip conversations active in the last HOURS (default 2)
   --model MODEL       Model for the scoring run (default: the omp default model)
   --max-time DURATION Stop the run after DURATION (default 45m)
@@ -32,16 +33,18 @@ case "${1:-}" in
 esac
 project='*'
 since=''
+until=''
 min_idle=2
 model=''
 max_time=45m
 while (($#)); do
     case "$1" in
-        --project|--since|--min-idle|--model|--max-time)
+        --project|--since|--until|--min-idle|--model|--max-time)
             (($# >= 2)) && [[ -n "$2" ]] || fail "$1 requires a value"
             case "$1" in
                 --project) project="$(cd "$2" 2>/dev/null && pwd -P || printf '%s' "$2")" ;;
                 --since) since="$2" ;;
+                --until) until="$2" ;;
                 --min-idle) min_idle="$2" ;;
                 --model) model="$2" ;;
                 --max-time) max_time="$2" ;;
@@ -59,9 +62,8 @@ logs="$HOME/.omp/agent/scorecard/logs"
 mkdir -p "$logs"
 log="$logs/$(date +%Y%m%dT%H%M%S)-$(basename -- "${project/#\*/all}").log"
 
-since_arg='None'
-[[ -z "$since" ]] || since_arg="$(jq -Rn --arg v "$since" '$v')"
-prompt="Read skill://agent-scorecard and run its Score procedure unattended with project=$(jq -Rn --arg v "$project" '$v'), since=$since_arg, min_idle_hours=$min_idle."
+json_or_none() { if [[ -z "$1" ]]; then printf 'None'; else jq -Rn --arg v "$1" '$v'; fi; }
+prompt="Read skill://agent-scorecard and run its Score procedure unattended with project=$(json_or_none "$project"), since=$(json_or_none "$since"), until=$(json_or_none "$until"), min_idle_hours=$min_idle."
 
 status=0
 omp -p --no-session --max-time "$max_time" ${model:+--model "$model"} "$prompt" >"$log" 2>&1 || status=$?

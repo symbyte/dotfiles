@@ -63,16 +63,16 @@ def _session_header(file):
     return {}
 
 
-async def candidates(project="*", since=None, min_idle_hours=2, rescore=False):
+async def candidates(project="*", since=None, until=None, min_idle_hours=2, rescore=False):
     """Top-level sessions not yet scored, newest first.
 
     A continued session copies its parent's history, so only the latest session of
     each continuation chain is scored. Sessions modified within `min_idle_hours`
     may still be running and are skipped.
     """
-    rows = await archive.sessions(project=project, since=since, limit=500, silent=True)
+    rows = await archive.sessions(project=project, since=since, until=until, limit=500, silent=True)
     if len(rows) == 500:
-        raise RuntimeError("500 sessions in range, the archive page limit; narrow `since`")
+        raise RuntimeError("500 sessions in range, the archive page limit; narrow `since`/`until`")
     continued = {_session_header(row["file"]).get("continuationOf") for row in rows}
     cutoff = _dt.datetime.now(_dt.timezone.utc) - _dt.timedelta(hours=min_idle_hours)
     scored = {path.stem for path in _scores_dir().glob("*.json")}
