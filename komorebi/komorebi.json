@@ -1063,7 +1063,7 @@
       "workspaces": [
         {
           "name": "C",
-          "layout": "BSP",
+          "layout": "Rows",
           "initial_workspace_rules": [
             {
               "kind": "Exe",

@@ -173,13 +173,13 @@ Key settings matching aerospace behavior:
 
 ### Workspaces
 
-The main monitor (index `0`) defaults to workspaces `1-9, B, D, E, I, M, N, O, P, Q, R, S, T, U, W, Y, G`. The second monitor (index `1`) defaults to `C`, including its communication-app rules.
+The main monitor (index `0`) defaults to workspaces `1-9, B, D, E, I, M, N, O, P, Q, R, S, T, U, W, Y, G`. The second monitor (index `1`), a portrait display, defaults to `C` with the `Rows` layout, including its communication-app rules.
 
 Each named workspace is configured once and belongs to one monitor at a time; it does not span displays. Named-workspace shortcuts focus the monitor that currently owns that workspace.
 
 `Hyper+Tab` (`Alt+Shift+Ctrl+Win+Tab`) moves the workspace's windows and layout together, refreshes application-rule destinations, then retiles for the destination monitor. This is deliberately not `cycle-move-to-monitor`, which moves only the focused window.
 
-Komorebi 0.1.41 stores routing destinations as numeric monitor/workspace indices, even for its named-rule CLI commands. Moving a whole workspace removes its old slot and appends it on the destination monitor, invalidating routing for both the moved workspace and shifted neighbors. `komorebi-workspace-routing.ps1` rebuilds the rule destinations by workspace name using the current workspace order. It overlays the maintained application rules onto the live configuration export, retaining current layouts, tiling, padding, and workspace wallpapers, then sends `ReloadStaticConfiguration` in-place and verifies the effective rule set. It does not use `replace-configuration` or restore the startup monitor arrangement on each move.
+Komorebi 0.1.41 stores routing destinations as numeric monitor/workspace indices, even for its named-rule CLI commands. Moving a whole workspace removes its old slot and appends it on the destination monitor, invalidating routing for both the moved workspace and shifted neighbors. `komorebi-workspace-routing.ps1` rebuilds the rule destinations by workspace name using the current workspace order. It overlays the maintained application rules onto the live configuration export, retaining current layouts, tiling, padding, and workspace wallpapers, then sends `ReloadStaticConfiguration` in-place and verifies the effective rule set. It does not use `replace-configuration` or restore the startup monitor arrangement on each move. A workspace that changed monitors since the previous synchronization is the exception to keeping layouts: on the second monitor it switches to `Rows`, stacking windows top to bottom, and moving back restores its configured layout.
 
 The AHK script also runs this synchronization at startup and after a five-second display-change debounce. Missing configured workspaces are restored on their default monitor, or the remaining monitor when only one is connected. Empty unnamed fallback slots receive unique `Unassigned-<monitor>-<slot>` names because the static reload format requires names. The generated `%LOCALAPPDATA%\komorebi\workspace-routing.json` is runtime output; edit the maintained `komorebi.json`, not that generated file.
 

@@ -31,6 +31,20 @@ foreach ($monitor in $source.monitors) {
         $definitions[$workspace.name] = $workspace
     }
 }
+# Workspaces moving onto the portrait secondary monitor stack top to bottom;
+# moving back restores their configured layout. Layouts chosen on a monitor
+# persist, so only a monitor change since the previous sync resets them.
+$secondaryMonitorLayout = 'Rows'
+$runtimePath = Join-Path $env:LOCALAPPDATA 'komorebi\workspace-routing.json'
+$previousMonitor = @{}
+if (Test-Path -LiteralPath $runtimePath) {
+    $previous = Get-Content -LiteralPath $runtimePath -Raw -Encoding UTF8 | ConvertFrom-Json
+    for ($mi = 0; $mi -lt $previous.monitors.Count; $mi++) {
+        foreach ($workspace in $previous.monitors[$mi].workspaces) {
+            $previousMonitor[$workspace.name] = $mi
+        }
+    }
+}
 $present = @{}
 for ($mi = 0; $mi -lt $runtime.monitors.Count; $mi++) {
     $monitor = $runtime.monitors[$mi]
@@ -44,6 +58,13 @@ for ($mi = 0; $mi -lt $runtime.monitors.Count; $mi++) {
             $workspace.name = $live.name
         }
         $present[$workspace.name] = $true
+        if ($previousMonitor.ContainsKey($workspace.name) -and $previousMonitor[$workspace.name] -ne $mi) {
+            if ($mi -eq 1) {
+                Set-Property $workspace 'layout' $secondaryMonitorLayout
+            } elseif ($definitions.ContainsKey($workspace.name) -and $null -ne $definitions[$workspace.name].layout) {
+                Set-Property $workspace 'layout' $definitions[$workspace.name].layout
+            }
+        }
         foreach ($key in @('initial_workspace_rules', 'workspace_rules')) {
             $workspace.PSObject.Properties.Remove($key)
             if ($definitions.ContainsKey($workspace.name)) {
@@ -70,7 +91,6 @@ for ($mi = 0; $mi -lt $source.monitors.Count; $mi++) {
 $source.monitors = $runtime.monitors
 # Generated topology is positional; saved display templates must not override it.
 $source.PSObject.Properties.Remove('monitor_configurations')
-$runtimePath = Join-Path $env:LOCALAPPDATA 'komorebi\workspace-routing.json'
 $json = $source | ConvertTo-Json -Depth 100
 [IO.File]::WriteAllText($runtimePath, $json, (New-Object Text.UTF8Encoding $false))
 
