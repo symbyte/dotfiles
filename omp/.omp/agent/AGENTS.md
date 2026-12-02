@@ -61,6 +61,12 @@ commands, and architectural decisions in the repository.
   subject, a pronoun may refer back to it later in that sentence, or in that
   paragraph if no other noun could be the referent. Don't overcorrect by
   repeating the same long noun phrase within one line.
+- Present claims with the evidence behind them, never as "probably". If you
+  can check an assumption yourself (code, logs, docs, a query), check it and
+  report the result. Raise an untested assumption only when you need something
+  from me to test it, and say what you need.
+- Label your own proposals as yours and new. Never write an idea you just had
+  as if it were already agreed, in the design, or something I asked for.
 
 ## Linear access
 
