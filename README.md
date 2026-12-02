@@ -172,6 +172,18 @@ Zellij with `list-panes --command --json`, `switch-session`, and the
 
 Run directory-matching regression tests with `python3 scripts/test_session_picker.py`.
 
+## Neovim memory
+
+Marksman is disabled through LazyVim's `nvim-lspconfig` server options. Its
+workspace diagnostics indexed nested worktrees and retained hundreds of thousands
+of related references in Neovim. Markdown highlighting, rendering, and formatting
+remain available; Markdown language-server navigation and diagnostics do not.
+Restart an existing Neovim session to release memory retained by its allocator.
+
+Copilot next-edit suggestions are disabled in Sidekick, and the Copilot language
+server is explicitly disabled so Mason cannot auto-enable the installed server.
+Sidekick's other features remain available.
+
 ## Octo PR auto-refresh
 
 Octo polling starts automatically when an issue or PR buffer opens, using its
