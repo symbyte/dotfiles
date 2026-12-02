@@ -192,6 +192,50 @@ buffers with unsaved edits are preserved and a notification is shown instead.
 Restart Neovim to load the setting, or use `:Octo poll start` in an existing
 session. `:Octo poll status` shows tracked buffers and whether the timer is running.
 
+## Lazygit stacked GitHub PRs
+
+Stack operations use GitHub's official `github/gh-stack` extension, not Graphite.
+Install it once with `gh extension install github/gh-stack`; update it with
+`gh extension upgrade stack`. It uses your existing GitHub CLI authentication.
+See the [native stack documentation](https://docs.github.com/en/pull-requests/reference/stacked-prs-cli-commands).
+
+Restart Lazygit after changing its config. Initialization with `i` targets the
+**highlighted local branch**; `s`, `y`, and the `g` menu use the **checked-out
+branch's stack**.
+
+| Key | Context | Action |
+| --- | --- | --- |
+| `i` | Local branches (`3`) | Initialize a stack from the highlighted branch; prompt for its base, adopt the branch, and check it out |
+| `s` | Local branches (`3`) | Run `gh stack submit`; edit PRs interactively, then press `Ctrl+S` to submit |
+| `y` | Local branches (`3`) | Run `gh stack sync`: fetch, rebase, push stack branches, and sync PR state |
+| `g` | Any panel | Open the native stack menu: submit, view, initialize, add, checkout, switch, rebase, restructure, continue, or sync |
+
+Submission pushes stack branches and creates/updates GitHub PRs with their
+correct bases and native stack links. It is not merely Lazygit's normal `P`
+push. No `--auto` or `--open` flags are forced; choose draft/review-ready state
+in the submit editor. Conflicting built-ins move to Shift: `I` opens Git-flow
+options in Local Branches; `G` opens reset options in Commits and pops an entry
+in Stash. Branch sorting stays on `O`. File stashing and commit squashing keys
+are unchanged.
+
+Use **Checkout stack** to bring an existing GitHub stack into local tracking.
+For an existing local branch, highlight it and press `i`, then enter its base
+branch (for example, `main`). For a new stack, use **Initialize stack** in the
+`g` menu, or adopt multiple existing branches from bottom to top with
+`gh stack init --base main branch1 branch2`. Select the actual trunk instead of
+`main` when appropriate. Then commit normally in Lazygit and use **Add branch
+on top** for the next layer.
+
+After amending a lower branch, use **Restack locally** to cascade rebase without
+fetching or updating trunk. **Rebase from remote** also fetches remote changes.
+Resolve and stage conflicts, then use **Continue rebase**. **Restructure stack**
+opens the reorder/fold/rename UI, not a commit amend operation; its conflicts use
+**Continue restructure** instead. To abort, run `gh stack rebase --abort` or
+`gh stack modify --abort`, matching the interrupted operation.
+
+**Sync with remote** fetches, rebases, pushes branches, and synchronizes PR state;
+it does not create PRs. Use **Submit stack** for that.
+
 ## Configuration coverage
 
 | Package / source | Active destination and purpose |

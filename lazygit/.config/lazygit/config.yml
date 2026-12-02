@@ -4,6 +4,11 @@ keybinding:
   branches:
     fetchRemote: F
     sortOrder: O
+    viewGitFlowOptions: I
+  commits:
+    viewResetOptions: G
+  stash:
+    popStash: G
 git:
   paging:
     colorArg: always
@@ -15,3 +20,85 @@ git:
     - main
     - dev
   skipHookPrefix: WIP
+customCommands:
+  - key: i
+    context: localBranches
+    description: "GitHub: initialize stack from selected branch"
+    command: "gh stack init --base {{.Form.StackBase | quote}} -- {{.SelectedLocalBranch.Name | quote}}"
+    subprocess: true
+    prompts:
+      - type: input
+        title: "Base branch for stack starting at {{.SelectedLocalBranch.Name}}"
+        key: StackBase
+        suggestions:
+          preset: branches
+  - key: s
+    context: localBranches
+    description: "GitHub: submit checked-out stack"
+    command: gh stack submit
+    subprocess: true
+  - key: y
+    context: localBranches
+    description: "GitHub: sync checked-out stack with remote"
+    command: gh stack sync
+    subprocess: true
+    after:
+      checkForConflicts: true
+  # Ctrl+J/K mirror moveDownCommit/moveUpCommit; up = away from trunk, as `gh stack view` lists it.
+  - key: <c-k>
+    context: localBranches
+    description: "GitHub: check out branch above in stack"
+    command: gh stack up
+    loadingText: Moving up the stack...
+  - key: <c-j>
+    context: localBranches
+    description: "GitHub: check out branch below in stack"
+    command: gh stack down
+    loadingText: Moving down the stack...
+  - key: g
+    context: global
+    description: "GitHub: stacked PR workflow (checked-out branch)"
+    command: "gh stack {{.Form.StackAction}}"
+    subprocess: true
+    prompts:
+      - type: menu
+        title: "GitHub stack: checked-out branch, not highlighted row"
+        key: StackAction
+        options:
+          - name: Submit stack
+            description: Open PR editor; Ctrl+S submits
+            value: submit
+          - name: View current stack
+            value: view
+          - name: Initialize stack
+            description: Create a stack or adopt the current branch
+            value: init
+          - name: Add branch on top
+            description: Create the next layer from the topmost branch
+            value: add
+          - name: Checkout stack
+            description: Pick a local or remote GitHub stack
+            value: checkout
+          - name: Switch stack branch
+            description: Choose a layer in the current stack
+            value: switch
+          - name: Restack locally
+            description: Cascade rebase without fetching or rebasing trunk
+            value: rebase --no-trunk
+          - name: Rebase from remote
+            description: Fetch and cascade rebase the stack
+            value: rebase
+          - name: Continue rebase
+            description: Resume after resolving and staging conflicts
+            value: rebase --continue
+          - name: Restructure stack
+            description: Reorder, fold, insert, or rename; Ctrl+S applies
+            value: modify
+          - name: Continue restructure
+            description: Resume modify after resolving and staging conflicts
+            value: modify --continue
+          - name: Sync with remote
+            description: Fetch, rebase, push, and sync PR state
+            value: sync
+    after:
+      checkForConflicts: true
