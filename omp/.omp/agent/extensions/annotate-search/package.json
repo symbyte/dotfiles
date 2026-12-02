@@ -1,0 +1,6 @@
+{
+  "name": "omp-annotate-search",
+  "private": true,
+  "type": "module",
+  "omp": { "extensions": ["index.ts"] }
+}
