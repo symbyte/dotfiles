@@ -147,13 +147,13 @@ Outside these terminals, the existing Show Desktop and minimize shortcuts remain
 |-----|--------|
 | `Win+L` | Lock screen |
 | `Win+Space` | Input language switching |
-| `Win+Shift+S` | Open Snipping Tool screenshot selection |
+| `Win+Shift+4` / `Win+Shift+S` | Open Snipping Tool screenshot selection |
 | `Win+PrintScreen` | Save a full-screen screenshot |
 | `PrintScreen` | Windows-configured Print Screen action: Snipping Tool or clipboard capture |
 | `Alt+PrintScreen` | Copy the active window screenshot to the clipboard |
 | `Win+Alt+PrintScreen` | Xbox Game Bar screenshot capture, when available |
 
-`Win+Shift+S` explicitly launches `ms-screenclip:`; the other screenshot combinations pass through. Other Win combinations explicitly listed in the script remain blocked unless assigned to window-management actions.
+`Win+Shift+4` (Mac-style) and `Win+Shift+S` explicitly launch `ms-screenclip:` from global AutoHotkey bindings, consuming the chord before it reaches terminal commands. The other screenshot combinations pass through. Other Win combinations explicitly listed in the script remain blocked unless assigned to window-management actions.
 
 ## Configuration Details
 

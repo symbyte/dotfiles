@@ -221,7 +221,9 @@ SwitchWorkspace(name) {
 #+p::return
 #+q::return
 #+r::return
-#+s::Run("ms-screenclip:")  ; EXCEPTION: launch screenshot selection directly
+; Consume screenshot chords globally before they reach terminal bindings.
+#+s::
+#+4::Run("ms-screenclip:")
 #+t::return
 #+u::return
 #+v::return
@@ -233,7 +235,6 @@ SwitchWorkspace(name) {
 #+1::return
 #+2::return
 #+3::return
-#+4::return
 #+5::return
 #+6::return
 #+7::return
