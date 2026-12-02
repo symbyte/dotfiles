@@ -98,14 +98,16 @@ activating NVM's default version; use `nvm use` first when they require it.
 | `homebrew` | Committed `Brewfile`, also linked as `~/Brewfile` |
 | `aerospace`, `lazynpm` | macOS-only Stow packages |
 | `komorebi` | Windows profile: manager JSON, AHK bindings, bar settings, and customized application rules |
-| `windows/.wezterm.lua` | Windows-specific VS Code Dark palette, WSL/GPU settings, and AHK shortcut bridge |
+| `windows/.wezterm.lua` | Windows-specific VS Code Dark palette, WSL settings, and AHK shortcut bridge |
 | `windows/.config`, `windows/.glzr` | Whkd, GlazeWM, and Zebar settings with the referenced starter widgets |
 | `windows/AppData` | Windows Terminal profiles/actions and PowerToys preferences/custom layouts |
 
 Windows and non-Windows WezTerm configs are intentionally distinct: the Windows
-file selects the installed WSL distribution and GPU. Other device-specific paths
-and preferences are preserved rather than guessed; review them when moving to a
-different machine.
+file selects the installed WSL distribution and leaves renderer/adapter selection
+at WezTerm's defaults. Renderer changes should be checked in a fresh window;
+reloading configuration does not replace an existing window's renderer.
+Other device-specific paths and preferences are preserved rather than guessed;
+review them when moving to a different machine.
 
 Both WezTerm configs keep the tab bar visible and highlight ringing tabs in amber
 with a bell icon. A ringing active tab keeps the amber bell cap and shows its title

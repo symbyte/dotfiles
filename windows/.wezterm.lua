@@ -110,13 +110,6 @@ end)
 
 return {
   default_domain = 'WSL:' .. wsl_distro,
-  -- Use hardware Vulkan: avoids NVIDIA's OpenGL sleep crash without CPU rendering.
-  front_end = 'WebGpu',
-  webgpu_preferred_adapter = {
-    name = 'NVIDIA GeForce RTX 5070 Ti',
-    device_type = 'DiscreteGpu',
-    backend = 'Vulkan',
-  },
   window_decorations = 'RESIZE',
   -- This WezTerm build cannot resolve the variable font's regular face.
   font = wezterm.font 'Monaspace Neon',
