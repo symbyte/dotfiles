@@ -1,3 +1,32 @@
+-- octo.nvim has no pager option. Every PR diff entry point (`:Octo pr diff`, the
+-- "View diff" action, the show_pr_diff mapping) looks up
+-- `require("octo.commands").show_pr_diff` at call time, so replacing it routes
+-- them all through delta, which reads its options from the [delta] git config.
+local function show_pr_diff_in_delta()
+  local buffer = require("octo.utils").get_current_buffer()
+  if not buffer or not buffer:isPullRequest() then
+    return
+  end
+
+  local diff_buf = vim.api.nvim_create_buf(false, true)
+  vim.api.nvim_set_current_buf(diff_buf)
+  local cmd = string.format(
+    "gh pr diff %s --repo %s --color=never | delta",
+    buffer.number,
+    vim.fn.shellescape(buffer.repo)
+  )
+  vim.fn.jobstart({ "bash", "-o", "pipefail", "-c", cmd }, {
+    term = true,
+    on_exit = function(_, code)
+      -- Keep the terminal open on failure so the gh/delta error stays readable.
+      if code == 0 and vim.api.nvim_buf_is_valid(diff_buf) then
+        vim.api.nvim_buf_delete(diff_buf, { force = true })
+      end
+    end,
+  })
+  vim.cmd.startinsert()
+end
+
 return {
   { "nvim-tree/nvim-web-devicons" },
   {
@@ -10,6 +39,9 @@ return {
     },
     config = function()
       require("octo").setup({
+        poll = {
+          enabled = true,
+        },
         suppress_missing_scope = {
           projects_v2 = true,
         },
@@ -140,6 +172,7 @@ return {
           },
         },
       })
+      require("octo.commands").show_pr_diff = show_pr_diff_in_delta
     end,
     keys = {
       { "<leader>ga", "<cmd>Octo actions<cr>", desc = "actions" },

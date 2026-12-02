@@ -129,6 +129,14 @@ update Linear statuses, copy environment files, install dependencies, or build.
 `--workspace SLUG` to override the defaults. Keep `/WT/` in the target repository's
 local `.git/info/exclude` so nested worktrees do not appear as untracked files.
 
+## Octo PR auto-refresh
+
+Octo polling starts automatically when an issue or PR buffer opens, using its
+default 10-second interval. Clean buffers reload when remote changes are detected;
+buffers with unsaved edits are preserved and a notification is shown instead.
+Restart Neovim to load the setting, or use `:Octo poll start` in an existing
+session. `:Octo poll status` shows tracked buffers and whether the timer is running.
+
 ## Configuration coverage
 
 | Package / source | Active destination and purpose |
