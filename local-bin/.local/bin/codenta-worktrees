@@ -1,0 +1,363 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+usage() {
+    cat <<'USAGE'
+Usage: codenta-worktrees [--dry-run] [--repo PATH] [--workspace SLUG]
+
+Create missing Git worktrees for your open Linear issues (all teams), then remove
+repository worktrees whose issue is completed, canceled, or a duplicate.
+Defaults: ~/projects/codenta/codenta-web/WT/<issue-id>-<title-slug>,
+          workspace codenta-ai, new branches from origin/main.
+Existing issue worktrees anywhere in the repository are left alone, except
+legacy WT/<issue-id> worktrees: those are renamed to WT/<issue-id>-<title-slug>
+once nothing uses them (no process inside, no saved Zellij session), carrying
+over their OMP conversations and Neovim session. Branches are never renamed.
+Existing local/remote issue branches are reused; ambiguous matches fail.
+Cleanup keeps worktrees with uncommitted changes or anything using them; an
+exited Zellij session named after a removed worktree is deleted with it.
+Branches, OMP conversations, and Neovim sessions are never deleted.
+No issue updates, dependency installs, builds, or environment-file copies.
+
+  --dry-run          Show actions without fetching or changing Git/files/sessions
+  --repo PATH        Use another repository (worktrees go in its WT directory)
+  --workspace SLUG   Use another authenticated Linear workspace
+  -h, --help         Show this help
+USAGE
+}
+
+fail() {
+    printf 'Error: %s\n' "$*" >&2
+    exit 1
+}
+
+repo="$HOME/projects/codenta/codenta-web"
+workspace=codenta-ai
+dry_run=false
+while (($#)); do
+    case "$1" in
+        --dry-run) dry_run=true; shift ;;
+        --repo|--workspace)
+            (($# >= 2)) && [[ -n "$2" ]] || fail "$1 requires a value"
+            if [[ "$1" == --repo ]]; then repo="$2"; else workspace="$2"; fi
+            shift 2
+            ;;
+        -h|--help) usage; exit 0 ;;
+        *) fail "Unknown option: $1 (see --help)" ;;
+    esac
+done
+
+for tool in git linear jq; do
+    command -v "$tool" >/dev/null || fail "Required command not found: $tool"
+done
+repo="$(cd "$repo" && pwd -P)" || fail "Repository directory not found: $repo"
+git -C "$repo" rev-parse --git-dir >/dev/null
+cd "$repo"
+
+omp_sessions="$HOME/.omp/agent/sessions"
+nvim_sessions="${XDG_STATE_HOME:-$HOME/.local/state}/nvim/sessions"
+
+# Short enough for Zellij session names: whole words, at most 30 characters.
+short_slug() {
+    local slug="$1"
+    while ((${#slug} > 30)) && [[ "$slug" == *-* ]]; do slug="${slug%-*}"; done
+    printf '%s' "${slug:0:30}"
+}
+
+regex_escape() { printf '%s' "$1" | sed 's/[][\.*^$+?(){}|#/]/\\&/g'; }
+replacement_escape() { printf '%s' "$1" | sed 's/[\&#]/\\&/g'; }
+
+usage_loaded=false
+process_users=()
+zellij_layouts=()
+declare -A exited_sessions=()
+load_usage() {
+    $usage_loaded && return
+    usage_loaded=true
+    mapfile -t process_users < <(find /proc -mindepth 2 -maxdepth 3 \
+        \( -path '/proc/[0-9]*/cwd' -o -path '/proc/[0-9]*/fd/*' \) \
+        -lname "$repo/*" -printf '%p %l\n' 2>/dev/null || true)
+    if command -v zellij >/dev/null; then
+        local cache line
+        cache="$(zellij setup --check 2>/dev/null | sed -n 's/^\[CACHE DIR\]: //p')"
+        if [[ -n "$cache" ]]; then
+            shopt -s nullglob
+            zellij_layouts=("$cache"/*/session_info/*/session-layout.kdl)
+            shopt -u nullglob
+        fi
+        while IFS= read -r line; do
+            if [[ "$line" == *' [Created '*'(EXITED'* ]]; then exited_sessions["${line%% \[Created *}"]=1; fi
+        done < <(zellij list-sessions --no-formatting 2>/dev/null || true)
+    fi
+}
+
+# Prints why a worktree must not move or go away; empty when it is idle. Live
+# processes would keep stale paths, and saved Zellij sessions would resurrect into
+# a missing directory. The optional second argument is a session to disregard.
+usage_reason() {
+    local path="$1" spare="${2:-}" line pid layout session
+    local -a pids=() sessions=()
+    load_usage
+    for line in "${process_users[@]}"; do
+        if [[ "${line#* }" == "$path" || "${line#* }" == "$path"/* ]]; then
+            pid="${line#/proc/}"
+            pid="${pid%%/*}"
+            [[ " ${pids[*]} " == *" $pid "* ]] || pids+=("$pid")
+        fi
+    done
+    # Saved pane cwds may be relative to a parent cwd, so match the tail of the path.
+    for layout in "${zellij_layouts[@]}"; do
+        session="${layout%/session-layout.kdl}"
+        session="${session##*/}"
+        [[ "$session" != "$spare" ]] || continue
+        if grep -qE "(/|\")$(regex_escape "${path##*/}")([/\"]|\$)" "$layout"; then
+            sessions+=("$session")
+        fi
+    done
+    ((${#pids[@]} == 0)) || printf 'process %s' "${pids[*]}"
+    ((${#pids[@]} == 0 || ${#sessions[@]} == 0)) || printf '; '
+    ((${#sessions[@]} == 0)) || printf 'Zellij session %s' "${sessions[*]}"
+}
+
+rename_worktree() {
+    local old="$1" new="$2" file target tmp i
+    local -a conversations=() archives=() conversation_dirs=()
+    # OMP keys its project directory by path; confirm with each session header's cwd.
+    shopt -s nullglob
+    for file in "$omp_sessions"/*-WT-"${old##*/}"/*.jsonl; do
+        if [[ "$(head -n 5 "$file" | jq -r 'select(.type == "session") | .cwd' 2>/dev/null)" == "$old" ]]; then
+            conversations+=("$file")
+        fi
+    done
+    shopt -u nullglob
+    if ((${#conversations[@]})); then
+        command -v omp >/dev/null || fail "omp is required to move the OMP conversations of $old"
+        # Pack before moving so a failure leaves the worktree where its conversations expect it.
+        tmp="$(mktemp -d)"
+        for i in "${!conversations[@]}"; do
+            archives+=("$tmp/$i.tar")
+            omp session pack "${conversations[i]}" "${archives[i]}" >/dev/null \
+                || { rm -rf "$tmp"; fail "Could not pack OMP conversation ${conversations[i]}"; }
+            conversation_dirs+=("${conversations[i]%/*}")
+        done
+    fi
+
+    git worktree move "$old" "$new"
+
+    # Unpacking in timestamp order keeps the newest conversation first for `omp --continue`.
+    for archive in "${archives[@]}"; do
+        omp session unpack "$archive" --cwd "$new" >/dev/null \
+            || fail "Could not move OMP conversation; retry: omp session unpack '$archive' --cwd '$new'"
+    done
+    [[ -z "${tmp:-}" ]] || rm -rf "$tmp"
+    for file in "${conversation_dirs[@]}"; do rmdir "$file" 2>/dev/null || true; done
+
+    # persistence.nvim names sessions after the cwd (plus %%branch) and stores paths inside.
+    local old_key="${old//[\/:]/%}" new_key="${new//[\/:]/%}"
+    local -a substitutions=(-e "s#$(regex_escape "$old")([^[:alnum:]_-]|\$)#$(replacement_escape "$new")\\1#g")
+    if [[ "$old" == "$HOME"/* ]]; then
+        substitutions+=(-e "s#$(regex_escape "~${old#"$HOME"}")([^[:alnum:]_-]|\$)#$(replacement_escape "~${new#"$HOME"}")\\1#g")
+    fi
+    shopt -s nullglob
+    for file in "$nvim_sessions/$old_key.vim" "$nvim_sessions/$old_key%%"*.vim; do
+        [[ -f "$file" ]] || continue
+        target="$nvim_sessions/$new_key${file#"$nvim_sessions/$old_key"}"
+        if [[ -e "$target" ]]; then
+            printf 'Warning: kept Neovim session %s; %s already exists\n' "$file" "$target" >&2
+            continue
+        fi
+        sed -E "${substitutions[@]}" "$file" >"$target"
+        rm -- "$file"
+    done
+    shopt -u nullglob
+}
+
+# Pin both workspace and working directory so unrelated callers' config is ignored.
+linear_cli() { LINEAR_IGNORE_ENV_FILE=1 linear --workspace "$workspace" --no-input "$@"; }
+
+issues="$(linear_cli issue query --all-teams --assignee @me \
+    --state triage --state backlog --state unstarted --state started \
+    --limit all --json --no-pager)"
+jq -e 'type == "array" and all(.[];
+    (.identifier | type == "string" and test("^[A-Za-z][A-Za-z0-9]*-[0-9]+$")))' \
+    >/dev/null <<<"$issues" || fail 'Unexpected Linear issue JSON'
+issue_rows="$(jq -r 'unique_by(.identifier)[] | [.identifier, ((.title // "")
+    | ascii_downcase | gsub("[\u0027\u2019]"; "") | gsub("[^a-z0-9]+"; "-") | gsub("^-+|-+$"; ""))] | @tsv' \
+    <<<"$issues")"
+[[ -n "$issue_rows" ]] || printf 'No open Linear issues assigned to you.\n'
+declare -A open_ids=()
+while IFS=$'\t' read -r identifier _; do
+    [[ -z "$identifier" ]] || open_ids["${identifier^^}"]=1
+done <<<"$issue_rows"
+
+# NUL-delimited porcelain preserves paths containing whitespace or quotes.
+load_worktrees() {
+    local record
+    local -a records
+    mapfile -d '' -t records < <(git worktree list --porcelain -z)
+    paths=()
+    branches=()
+    for record in "${records[@]}"; do
+        case "$record" in
+            'worktree '*) paths+=("${record#worktree }"); branches+=('') ;;
+            'branch '*) branches[${#branches[@]}-1]="${record#branch refs/heads/}" ;;
+        esac
+    done
+}
+load_worktrees
+mapfile -t local_branches < <(git for-each-ref --format='%(refname:strip=2)' refs/heads/)
+mapfile -t remote_branches < <(git for-each-ref --format='%(refname:strip=3)' refs/remotes/origin/)
+shopt -s nocasematch
+created=0
+renamed=0
+kept=0
+skipped=0
+removed=0
+fetched=false
+while IFS=$'\t' read -r identifier slug; do
+    [[ -n "$identifier" ]] || continue
+    name="${identifier,,}"
+    slug="$(short_slug "$slug")"
+    [[ -z "$slug" ]] || name+="-$slug"
+    destination="$repo/WT/$name"
+    pattern="(^|[^[:alnum:]])${identifier}([^[:alnum:]]|$)"
+    existing=''
+    for i in "${!paths[@]}"; do
+        if [[ "${branches[i]}" =~ $pattern || "${paths[i]##*/}" =~ $pattern ]]; then
+            [[ -e "${paths[i]}/.git" ]] || fail "$identifier has a missing/stale worktree: ${paths[i]}; repair or remove its Git registration first"
+            existing="${paths[i]}"
+            break
+        fi
+    done
+    if [[ -n "$existing" ]]; then
+        if [[ "$existing" != "$repo/WT/${identifier,,}" || "$existing" == "$destination" ]]; then
+            printf 'SKIP   %s  %s\n' "$identifier" "$existing"
+            skipped=$((skipped + 1))
+            continue
+        fi
+        reason="$(usage_reason "$existing")"
+        if [[ -e "$destination" || -L "$destination" ]]; then
+            reason="${reason:+$reason; }$destination already exists"
+        fi
+        if [[ -n "$reason" ]]; then
+            printf 'KEEP   %s  %s (%s; rerun once that is resolved)\n' "$identifier" "$existing" "$reason"
+            kept=$((kept + 1))
+        elif $dry_run; then
+            printf 'RENAME %s  %s -> %s\n' "$identifier" "$existing" "$destination"
+            renamed=$((renamed + 1))
+        else
+            rename_worktree "$existing" "$destination"
+            printf 'RENAMED %s  %s -> %s\n' "$identifier" "$existing" "$destination"
+            renamed=$((renamed + 1))
+        fi
+        continue
+    fi
+
+    [[ ! -e "$destination" && ! -L "$destination" ]] || fail "Destination exists but is not a registered $identifier worktree: $destination"
+
+    # Refresh once, only when there is actually work to create. Never prune.
+    if ! $dry_run && ! $fetched; then
+        git fetch --quiet origin
+        mapfile -t remote_branches < <(git for-each-ref --format='%(refname:strip=3)' refs/remotes/origin/)
+        fetched=true
+    fi
+    matches=()
+    for branch in "${local_branches[@]}"; do
+        if [[ "$branch" =~ $pattern ]]; then matches+=("$branch"); fi
+    done
+    remote=false
+    if ((${#matches[@]} == 0)); then
+        for branch in "${remote_branches[@]}"; do
+            if [[ "$branch" =~ $pattern ]]; then matches+=("$branch"); fi
+        done
+        remote=true
+    fi
+    ((${#matches[@]} <= 1)) || fail "Multiple branches match $identifier: ${matches[*]}"
+    if ((${#matches[@]})); then
+        branch="${matches[0]}"
+        if $remote; then
+            action=(git worktree add --track -b "$branch" "$destination" "refs/remotes/origin/$branch")
+        else
+            action=(git worktree add "$destination" "$branch")
+        fi
+    else
+        branch="${identifier,,}"
+        action=(git worktree add --no-track -b "$branch" "$destination" refs/remotes/origin/main)
+    fi
+    if $dry_run; then
+        printf 'CREATE %s  %s (branch %s)\n' "$identifier" "$destination" "$branch"
+    else
+        mkdir -p "$repo/WT"
+        "${action[@]}"
+        printf 'CREATED %s  %s\n' "$identifier" "$destination"
+    fi
+    created=$((created + 1))
+done <<<"$issue_rows"
+
+# Cleanup: repository worktrees whose issue reached a terminal state. Removal keeps
+# the branch, so its commits survive and a reopened issue gets its worktree back.
+load_worktrees
+declare -A state_types=() state_names=()
+for i in "${!paths[@]}"; do
+    path="${paths[i]}"
+    [[ "$path" == "$repo"/* && -d "$path" ]] || continue
+    identifier=''
+    for candidate in "${path##*/}" "${branches[i]}"; do
+        if [[ "$candidate" =~ (^|[^[:alnum:]])([A-Za-z][A-Za-z0-9]*-[0-9]+)([^[:alnum:]]|$) ]]; then
+            identifier="${BASH_REMATCH[2]^^}"
+            break
+        fi
+    done
+    [[ -n "$identifier" && -z "${open_ids[$identifier]:-}" ]] || continue
+    if [[ -z "${state_types[$identifier]+set}" ]]; then
+        status=0
+        response="$(linear_cli api --variable "id=$identifier" \
+            'query($id: String!) { issue(id: $id) { state { name type } } }' 2>/dev/null)" || status=$?
+        case "$status" in
+            0) ;;
+            3) state_types[$identifier]=none; continue ;;  # Looks like an ID but is not an issue.
+            *) fail "Could not look up $identifier in Linear (exit $status)" ;;
+        esac
+        state_types[$identifier]="$(jq -r '.data.issue.state.type // "none"' <<<"$response")"
+        state_names[$identifier]="$(jq -r '.data.issue.state.name // ""' <<<"$response")"
+    fi
+    case "${state_types[$identifier]}" in
+        completed|canceled|duplicate) ;;
+        *) continue ;;
+    esac
+
+    label="$identifier  $path (${state_names[$identifier]})"
+    spare=''
+    if [[ -n "$(git -C "$path" status --porcelain)" ]]; then
+        reason='uncommitted changes'
+    else
+        load_usage
+        # The worktree's own exited dev session would only resurrect into a missing directory.
+        [[ -z "${exited_sessions[${path##*/}]:-}" ]] || spare="${path##*/}"
+        reason="$(usage_reason "$path" "$spare")"
+    fi
+    if [[ -n "$reason" ]]; then
+        printf 'KEEP   %s (%s; rerun once that is resolved)\n' "$label" "$reason"
+        kept=$((kept + 1))
+        continue
+    fi
+    if $dry_run; then
+        printf 'REMOVE %s%s\n' "$label" "${spare:+ and exited Zellij session $spare}"
+    elif git worktree remove "$path"; then
+        [[ -z "$spare" ]] || zellij delete-session "$spare" >/dev/null
+        printf 'REMOVED %s%s\n' "$label" "${spare:+ and exited Zellij session $spare}"
+    else
+        printf 'KEEP   %s (git refused to remove it)\n' "$label"
+        kept=$((kept + 1))
+        continue
+    fi
+    removed=$((removed + 1))
+done
+
+if $dry_run; then
+    printf 'Plan: %d to create, %d to rename, %d to remove, %d kept, %d unchanged.\n' \
+        "$created" "$renamed" "$removed" "$kept" "$skipped"
+else
+    printf 'Done: %d created, %d renamed, %d removed, %d kept, %d unchanged.\n' \
+        "$created" "$renamed" "$removed" "$kept" "$skipped"
+fi

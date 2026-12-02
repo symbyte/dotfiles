@@ -82,6 +82,53 @@ the loaded functions and executables directly. Vite+ keeps its PATH precedence.
 Scripts launched before that first use inherit the existing PATH, without
 activating NVM's default version; use `nvm use` first when they require it.
 
+## Codenta issue worktrees
+
+`codenta-worktrees` is installed by the `local-bin` package into `~/.local/bin`.
+Run it from any directory after authenticating the Linear CLI:
+
+```bash
+codenta-worktrees --dry-run
+codenta-worktrees
+```
+
+It queries all pages of your assigned, non-archived open issues across all teams
+in the `codenta-ai` workspace (triage, backlog, unstarted, and started). Missing
+worktrees are created under
+`~/projects/codenta/codenta-web/WT/<lowercase-issue-id>-<title-slug>`; the slug is
+the issue title in lowercase words, cut at a word boundary to at most 30
+characters. New branches stay `<lowercase-issue-id>`. Existing issue worktrees
+anywhere in that repository are skipped by issue ID in their branch or directory
+name. Existing local issue branches take precedence over remote ones; ambiguous
+branches, stale worktrees, and destination collisions fail without overwriting
+them.
+
+Legacy `WT/<lowercase-issue-id>` worktrees of open issues are renamed with
+`git worktree move` to the slugged name; branches are never renamed. A worktree
+stays put (`KEEP`) while any process has its working directory or an open file
+inside it, or while a live or saved Zellij session points into it; rerun after
+closing or deleting that session. A rename moves the worktree's OMP conversations
+with `omp session pack`/`unpack` (so `omp --continue` finds them) and renames its
+persistence.nvim session files, rewriting their paths.
+
+Finally it cleans up: every worktree inside the repository (not the main checkout)
+whose directory or branch names an issue that is not open and assigned to you is
+looked up in Linear, and is removed with `git worktree remove` when that issue's
+state type is completed, canceled, or duplicate. This workspace counts states such
+as `Decided`, `QA in Progress`, and `Deployed to Dev [Eng QA]` as completed. The
+same `KEEP` rules apply, plus uncommitted or untracked changes. An exited Zellij
+session named after the worktree (as `dev` creates) is deleted along with it; any
+other session pointing into it keeps the worktree. Branches, OMP conversations,
+and Neovim sessions are kept, so a reopened issue gets its worktree back on the
+next run.
+
+When creation is needed, it fetches `origin` once. New branches start from
+`origin/main`; matching existing branches retain their history. It does not
+update Linear statuses, copy environment files, install dependencies, or build.
+`--dry-run` does not fetch or change Git, files, or sessions. Use `--repo PATH` or
+`--workspace SLUG` to override the defaults. Keep `/WT/` in the target repository's
+local `.git/info/exclude` so nested worktrees do not appear as untracked files.
+
 ## Configuration coverage
 
 | Package / source | Active destination and purpose |
