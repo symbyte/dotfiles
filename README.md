@@ -149,6 +149,29 @@ scrollback, git messages) open `/tmp` files in the worktree and would otherwise
 replace its session with them. Resurrected panes stay suspended until you press
 Enter, as usual for Zellij.
 
+## Codenta session picker
+
+Run `a` from any directory to fuzzy-find active Zellij sessions with panes in
+`~/projects/codenta/*` repositories or any of their registered Git worktrees.
+The picker shows session names, projects, branches, and worktree paths. Press
+**Ctrl+A** to toggle between active sessions and all sessions, including saved
+inactive sessions marked `(inactive)`. The search query survives toggling, and
+the toggle works even when no active sessions match.
+
+Matching uses live pane working directories or saved pane directories for
+inactive sessions, not session names. Nested worktrees take precedence over
+their parent checkout; main checkouts are included. Saved layout templates and
+plugin panes do not count as worktree matches.
+
+Enter attaches or resurrects the selection, or switches sessions when already
+inside Zellij. Resurrected commands retain Zellij's normal confirmation prompt;
+they are not force-run. Esc cancels; selecting the current session does nothing.
+Installed by `local-bin` into `~/.local/bin`; requires Python 3, Git, fzf, and
+Zellij with `list-panes --command --json`, `switch-session`, and the
+`contract_version_1` saved-layout format (verified with Zellij 0.45.1).
+
+Run directory-matching regression tests with `python3 scripts/test_session_picker.py`.
+
 ## Octo PR auto-refresh
 
 Octo polling starts automatically when an issue or PR buffer opens, using its

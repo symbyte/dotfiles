@@ -1,0 +1,194 @@
+#!/usr/bin/env python3
+"""Pick a Zellij session with panes in a Codenta Git worktree."""
+
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+
+
+def capture(*command):
+    return subprocess.run(command, check=True, stdout=subprocess.PIPE).stdout
+
+
+def worktrees(root):
+    found = {}
+    for repo in sorted(root.iterdir()):
+        if not repo.is_dir() or not (repo / ".git").exists():
+            continue
+        records = capture("git", "-C", str(repo), "worktree", "list", "--porcelain", "-z")
+        path = None
+        for record in records.split(b"\0"):
+            if record.startswith(b"worktree "):
+                path = Path(os.fsdecode(record[9:])).resolve()
+                if path.is_dir():
+                    found[path] = (repo.name, "detached")
+            elif record.startswith(b"branch refs/heads/") and path in found:
+                found[path] = (repo.name, os.fsdecode(record[18:]))
+    return found
+
+
+def saved_directories(layout):
+    # Zellij serializes one KDL node per line. Read only actual panes, not
+    # new-tab/swap templates, and resolve relative cwd values through parents.
+    stack = []
+    directories = []
+    for line in layout.read_text().splitlines():
+        tokens = re.findall(r'"(?:\\.|[^"\\])*"|[{}=]|[^\s{}="]+', line)
+        if not tokens:
+            continue
+        if tokens == ["}"]:
+            node = stack.pop()
+            if node["name"] == "pane" and not node["skip"] and not node["children"]:
+                directories.append(node["cwd"])
+            continue
+        name = tokens[0]
+        parent = stack[-1] if stack else None
+        cwd = parent["cwd"] if parent else None
+        skip = (parent and parent["skip"]) or name in (
+            "new_tab_template", "swap_tiled_layout", "swap_floating_layout",
+        )
+        value = None
+        if name == "cwd":
+            value = tokens[1]
+        elif "cwd" in tokens:
+            index = tokens.index("cwd")
+            if tokens[index + 1] == "=":
+                value = tokens[index + 2]
+        if value is not None:
+            # KDL uses Rust-style Unicode escapes; other string escapes match JSON.
+            value = re.sub(r'\\u\{([0-9a-fA-F]+)\}',
+                           lambda match: json.dumps(chr(int(match[1], 16)))[1:-1], value)
+            path = Path(json.loads(value))
+            cwd = path if path.is_absolute() else cwd / path if cwd else None
+            if name == "cwd" and parent:
+                parent["cwd"] = cwd
+        if parent and name in ("pane", "plugin"):
+            parent["children"] = True
+        node = dict(name=name, cwd=cwd, skip=skip, children=False)
+        if tokens[-1] == "{":
+            stack.append(node)
+        elif name == "pane" and not skip:
+            directories.append(cwd)
+    return [str(path) for path in directories if path is not None]
+
+
+def candidates(trees):
+    sessions = capture("zellij", "list-sessions", "--no-formatting").decode()
+    cache = None
+    rows = []
+    for line in sessions.splitlines():
+        if " [Created " not in line:
+            continue
+        session = line.split(" [Created ", 1)[0]
+        inactive = " (EXITED" in line
+        if inactive:
+            if cache is None:
+                check = capture("zellij", "setup", "--check").decode()
+                cache_line = next(line for line in check.splitlines()
+                                  if line.startswith("[CACHE DIR]: "))
+                cache = Path(cache_line.removeprefix("[CACHE DIR]: "))
+            layout = cache / "contract_version_1" / "session_info" / session / "session-layout.kdl"
+            try:
+                directories = saved_directories(layout)
+            except (OSError, ValueError, IndexError) as error:
+                print(f"a: could not read saved session {session!r}: {error}", file=sys.stderr)
+                continue
+        else:
+            try:
+                panes = json.loads(capture(
+                    "zellij", "--session", session, "action", "list-panes", "--command", "--json"
+                ))
+            except subprocess.CalledProcessError:
+                print(f"a: could not inspect session {session!r}; skipping", file=sys.stderr)
+                continue
+            directories = [pane["pane_cwd"] for pane in panes
+                           if not pane.get("is_plugin") and pane.get("pane_cwd")]
+        matches = set()
+        for cwd in directories:
+            path = Path(cwd).resolve()
+            # The nearest registered root wins for nested worktrees.
+            for parent in (path, *path.parents):
+                if parent in trees:
+                    matches.add(parent)
+                    break
+        if matches:
+            labels = []
+            for path in sorted(matches):
+                project, branch = trees[path]
+                labels.append(f"{project} [{branch}] {path}")
+            current = " (current)" if session == os.environ.get("ZELLIJ_SESSION_NAME") else ""
+            status = " (inactive)" if inactive else current
+            rows.append((session, f"{session}{status}  |  {'; '.join(labels)}", inactive))
+    return sorted(rows)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, epilog=(
+        "Scans ~/projects/codenta/* and every registered worktree, including main checkouts. "
+        "Matches live or saved pane directories. Ctrl+A toggles inactive sessions; "
+        "Enter opens/resurrects; Esc cancels."
+    ))
+    parser.parse_args()
+    for command in ("git", "zellij", "fzf"):
+        if shutil.which(command) is None:
+            parser.exit(1, f"a: required command not found: {command}\n")
+    root = Path.home() / "projects" / "codenta"
+    if not root.is_dir():
+        parser.exit(1, f"a: project directory not found: {root}\n")
+    rows = candidates(worktrees(root))
+    if not rows:
+        print("No live or saved Zellij sessions in Codenta worktrees.")
+        return 0
+    show_inactive = False
+    query = ""
+    while True:
+        # Keep raw names out of the display protocol, including tabs and newlines.
+        choices = "".join(
+            f"{index}\t{' '.join(label.split())}\0"
+            for index, (_, label, inactive) in enumerate(rows)
+            if show_inactive or not inactive
+        )
+        mode = "all" if show_inactive else "active"
+        toggle = "hide inactive" if show_inactive else "show inactive"
+        picked = subprocess.run([
+            "fzf", "--read0", "--print0", "--no-multi", "--delimiter=\t", "--with-nth=2..",
+            "--layout=reverse", "--border", f"--prompt=Codenta ({mode}): ",
+            f"--header=Ctrl+A: {toggle} | Enter: open/resurrect | Esc: cancel",
+            "--no-preview", "--expect=ctrl-a", "--print-query", f"--query={query}",
+            "--no-select-1", "--no-exit-0",
+        ], input=choices.encode(), stdout=subprocess.PIPE)
+        if picked.returncode == 130:
+            return 0
+        fields = picked.stdout.decode().split("\0")
+        if len(fields) >= 2 and fields[1] == "ctrl-a":
+            query = fields[0]
+            show_inactive = not show_inactive
+            continue
+        if picked.returncode == 1:
+            return 0
+        if picked.returncode:
+            return picked.returncode
+        if len(fields) < 3 or not fields[2]:
+            continue
+        index = int(fields[2].split("\t", 1)[0])
+        session = rows[index][0]
+        break
+    if session == os.environ.get("ZELLIJ_SESSION_NAME"):
+        return 0
+    if os.environ.get("ZELLIJ"):
+        os.execvp("zellij", ["zellij", "action", "switch-session", "--", session])
+    os.execvp("zellij", ["zellij", "attach", session])
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+        sys.exit(f"a: {error}")
+    except KeyboardInterrupt:
+        sys.exit(130)
