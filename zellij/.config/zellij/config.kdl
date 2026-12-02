@@ -638,6 +638,13 @@ default_mode "normal"
 // Default: true
 // 
 show_startup_tips false
+
+// omp (v18.22.0) drops its wide-terminal "Conversation · live" side panel on rows holding an
+// inline image (packages/tui/src/render/composite.ts), blanking table/text rows there. Inline
+// images never displayed in these zellij panes anyway, so text placeholders cost nothing.
+env {
+    PI_FORCE_IMAGE_PROTOCOL "off"
+}
  
 // Whether to show release notes on first version run
 // Default: true
