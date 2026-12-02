@@ -116,11 +116,13 @@ whose directory or branch names an issue that is not open and assigned to you is
 looked up in Linear, and is removed with `git worktree remove` when that issue's
 state type is completed, canceled, or duplicate. This workspace counts states such
 as `Decided`, `QA in Progress`, and `Deployed to Dev [Eng QA]` as completed. The
-same `KEEP` rules apply, plus uncommitted or untracked changes. An exited Zellij
-session named after the worktree (as `dev` creates) is deleted along with it; any
-other session pointing into it keeps the worktree. Branches, OMP conversations,
-and Neovim sessions are kept, so a reopened issue gets its worktree back on the
-next run.
+same `KEEP` rules apply, plus uncommitted or untracked changes. Before removing a
+worktree it scores the worktree's OMP conversations with
+[`agent-scorecard`](#agent-scorecard) (several minutes per worktree), and keeps
+the worktree when scoring fails. An exited Zellij session named after the
+worktree (as `dev` creates) is deleted along with it; any other session pointing
+into it keeps the worktree. Branches, OMP conversations, and Neovim sessions are
+kept, so a reopened issue gets its worktree back on the next run.
 
 When creation is needed, it fetches `origin` once. New branches start from
 `origin/main`; matching existing branches retain their history. It does not
