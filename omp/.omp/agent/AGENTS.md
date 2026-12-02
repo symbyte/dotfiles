@@ -88,6 +88,20 @@ commands, and architectural decisions in the repository.
   @("--profile-directory=`"Profile 3`"", "<url>")'`; never use my personal
   profiles.
 
+## Dotfiles
+
+- `~/dotfiles` (public on GitHub) is the source of my configuration. Stow links
+  much of `~` into it, `~/.omp/agent` and `~/.claude` included, so editing a
+  file there edits the repository; check with `readlink -f`.
+- Commit every change you make there before you finish the task, without being
+  asked: atomic commits in the repository's subject style (imperative,
+  capitalized, no type prefix) holding only your own changes. Leave changes you
+  did not make uncommitted and mention them.
+- Give a new file in a stow package its home link as Stow would (relative
+  symlink, `--no-folding`), or run `make link`.
+- Never commit secrets: they belong in `~/.env-local` or a path `.gitignore`
+  covers. Do not push unless I ask.
+
 
 <!-- BEGIN AWS Agent Toolkit rules -->
 # AWS Guidance
