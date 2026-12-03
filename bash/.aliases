@@ -30,6 +30,7 @@ alias "lg"="lazygit"
 alias "pr"="nvim -c 'Octo pr'"
 alias "dfadd"="~/dotfiles/bin/add"
 alias "db"="lazysql"
+alias "h"="herdr"
 
 if [ -n "$NVIM_LISTEN_ADDRESS" ]; then
     alias nvim=nvr -cc split --remote-wait +'set bufhidden=wipe'
