@@ -11,3 +11,6 @@ vim.keymap.set("n", "<leader>py", insertFullPath, { noremap = true, silent = tru
 vim.keymap.set({ "n" }, "<C-e>", "<cmd>e!<cr>", { desc = "Force reload file from disk" })
 vim.keymap.set({ "n" }, "<leader>sg", LazyVim.pick("live_grep", { root = false }), { desc = "Grep (Root Dir)" })
 vim.keymap.set({ "n" }, "<leader>sG", LazyVim.pick("live_grep", { root = true }), { desc = "Grep (Root Dir)" })
+vim.keymap.set("n", "zT", function()
+  require("config.test_outline").toggle()
+end, { desc = "Toggle test outline folds" })
