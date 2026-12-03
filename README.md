@@ -175,8 +175,11 @@ Opus, and spends Claude plan usage: it does not start while the 5-hour window is
 at 60% or the 7-day window at 85% (`--max-five-hour`/`--max-week` change that).
 Scores, reviews, and run logs live in `~/.omp/agent/scorecard`, outside this
 repository, because they quote conversations. The score records double as the
-review ledger: each holds the conversation's last activity when it was scored,
-so the next run picks up conversations never scored and those resumed since.
+review ledger: each records which of your turns it covered, so a run scores only
+turns no record covers (new conversations, resumed ones, and continuations past
+the point they copied) and never the same turn twice. Findings a review leaves
+below the bar are marked watched and stay out of reviews until a new finding of
+the same kind appears.
 
 ## Codenta session picker
 

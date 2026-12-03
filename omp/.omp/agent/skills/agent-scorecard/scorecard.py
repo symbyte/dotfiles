@@ -22,7 +22,7 @@ AGENTS_MD = "omp/.omp/agent/AGENTS.md"
 SCORERS = ("efficiency", "code_quality", "procedure_compliance", "verbosity")
 NO_EVIDENCE = "insufficient_evidence"
 FAIL_BELOW = 0.5
-OUTCOMES = ("accepted", "rejected", "dismissed")
+OUTCOMES = ("accepted", "rejected", "dismissed", "watched")
 # User messages asking for shorter or plainer replies.
 SHORTEN = re.compile(
     r"\btl;?dr\b|too many (\w+ )?words|get to the point|too (long|wordy|verbose)"
@@ -56,25 +56,46 @@ def rubric_version():
     return digest.hexdigest()[:12]
 
 
-def _session_header(file):
-    with open(file, encoding="utf-8") as lines:
-        for _, line in zip(range(50), lines):
-            record = json.loads(line)
-            if record.get("type") == "session":
-                return record
-    return {}
+async def _user_turns(session_id):
+    """Timestamps of a session's user turns in order; turn n is index n-1.
+
+    A continued or forked session copies its parent's turns with their original
+    timestamps, so a timestamp names one turn across all sessions that share it.
+    """
+    messages = await archive.messages(session_id, kinds=["user"], limit=10000, silent=True)
+    return [message["at"] for message in messages]
+
+
+async def reviewed_turns():
+    """Timestamps of every user turn a score record covers: the review ledger.
+
+    Records written before turn tracking hold only `ended`, the session's last
+    activity when scored; their turns are filled in from the archive once and
+    written back.
+    """
+    reviewed = set()
+    for path in sorted(_scores_dir().glob("*.json")):
+        record = json.loads(path.read_text())
+        if "turns_at" not in record:
+            ended = _dt.datetime.fromisoformat(record["ended"])
+            turns = await _user_turns(record["session"])
+            record["turns_at"] = [at for at in turns if _dt.datetime.fromisoformat(at) <= ended]
+            record["turns"] = [1, len(record["turns_at"])]
+            record["id"] = path.stem
+            path.write_text(json.dumps(record, indent=1, ensure_ascii=False))
+        reviewed.update(record["turns_at"])
+    return reviewed
 
 
 async def candidates(project="*", since=None, until=None, min_idle_hours=2, rescore=False):
-    """Ticket conversations not reviewed through their latest turn, newest first.
+    """Ticket conversations with user turns no score record covers, newest first.
 
     Only conversations about a Codenta ENG ticket count: the ticket appears in the
-    working directory, the title, or one of the user's messages. The score records
-    are the review ledger: a record holds the conversation's last activity when it
-    was scored (`ended`), so a conversation resumed afterwards is reviewed again.
-    A continued session copies its parent's history, so only the latest session of
-    each continuation chain counts. Sessions modified within `min_idle_hours` may
-    still be running and are skipped.
+    working directory, the title, or one of the user's messages. Each candidate's
+    `turns` is the range [first, last] still to review. Sessions are visited newest
+    first and claim their unreviewed turns, so history a continuation or fork copied
+    from its parent is reviewed once, in the newest session holding it. Sessions
+    modified within `min_idle_hours` may still be running and are skipped.
     """
     rows = await archive.sessions(project=project, since=since, until=until, limit=500, silent=True)
     if len(rows) == 500:
@@ -84,42 +105,54 @@ async def candidates(project="*", since=None, until=None, min_idle_hours=2, resc
     if len(mentions) == 10000:
         raise RuntimeError("10000 ticket mentions in range, the archive limit; narrow `since`/`until`")
     mentioned = {mention["session"] for mention in mentions}
-    continued = {_session_header(row["file"]).get("continuationOf") for row in rows}
     cutoff = _dt.datetime.now(_dt.timezone.utc) - _dt.timedelta(hours=min_idle_hours)
-    reviewed_through = {record["session"]: _dt.datetime.fromisoformat(record["ended"]) for record in records()}
-    return [
-        {key: row[key] for key in ("id", "file", "project", "title", "created", "modified")}
-        for row in rows
-        if row["id"] not in continued
-        and (row["id"] in mentioned or TICKET.search(row["project"] or "") or TICKET.search(row["title"] or ""))
-        and (rescore or row["id"] not in reviewed_through
-             or _dt.datetime.fromisoformat(row["modified"]) > reviewed_through[row["id"]])
-        and _dt.datetime.fromisoformat(row["modified"]) < cutoff
-    ]
+    claimed = set() if rescore else await reviewed_turns()
+    picked = []
+    for row in sorted(rows, key=lambda row: row["modified"], reverse=True):
+        if _dt.datetime.fromisoformat(row["modified"]) >= cutoff or not (
+            row["id"] in mentioned or TICKET.search(row["project"] or "") or TICKET.search(row["title"] or "")
+        ):
+            continue
+        turns = await _user_turns(row["id"])
+        new = [number for number, at in enumerate(turns, 1) if at not in claimed]
+        claimed.update(turns)
+        if new:
+            picked.append({**{key: row[key] for key in ("id", "file", "project", "title", "created", "modified")},
+                           "turns": [new[0], len(turns)]})
+    return picked
 
 
-async def facts(session_id):
-    """Measurements that need no model: failed calls, reply length, asks to shorten."""
+def _in(turns, turn):
+    """Whether a record at `turn` falls in the range; records before the first user turn belong to turn 1."""
+    return turns is None or turns[0] <= max(turn, 1) <= turns[1]
+
+
+async def facts(session_id, turns=None):
+    """Measurements that need no model, over `turns` ([first, last]) or the whole session."""
     records = await archive.messages(session_id, kinds=["user", "assistant", "call", "result"], limit=10000, silent=True)
-    replies, pending, streak, longest = [], None, 0, 0
+    replies, pending, streak, longest, turn = [], None, 0, 0, 0
     user_turns = calls = failed = shorten = 0
     for record in records:
         kind, text = record["kind"], record["text"] or ""
-        if kind == "assistant" and text.strip():
-            pending = len(text)
-        elif kind == "user":
-            user_turns += 1
-            shorten += bool(SHORTEN.search(text))
-            if pending is not None:
+        if kind == "user":
+            if pending is not None and _in(turns, turn):
                 replies.append(pending)
             pending = None
+            turn += 1
+            if _in(turns, turn):
+                user_turns += 1
+                shorten += bool(SHORTEN.search(text))
+        elif not _in(turns, turn):
+            continue
+        elif kind == "assistant" and text.strip():
+            pending = len(text)
         elif kind == "call":
             calls += 1
         elif kind == "result":
             failed += bool(record["isError"])
             streak = streak + 1 if record["isError"] else 0
             longest = max(longest, streak)
-    if pending is not None:
+    if pending is not None and _in(turns, turn):
         replies.append(pending)
     replies.sort()
     return {
@@ -135,14 +168,15 @@ async def facts(session_id):
     }
 
 
-async def transcript(session_id, budget=60000):
-    """The session rendered for a scorer; `omitted` counts records dropped to fit."""
-    result = await archive.transcript(session_id, budget=budget, silent=True)
+async def transcript(session_id, turns=None, budget=60000):
+    """The session's `turns` ([first, last], or all) rendered for a scorer; `omitted` counts records dropped to fit."""
+    window = {} if turns is None else {"turns": list(turns)}
+    result = await archive.transcript(session_id, budget=budget, silent=True, **window)
     return {"text": result["text"], "omitted": result["omitted"], "turns": result["turns"]}
 
 
-async def failed_steps(session_id, limit=60):
-    """Failed tool calls in order (the last `limit`), with the user turn each followed.
+async def failed_steps(session_id, turns=None, limit=60):
+    """Failed tool calls in `turns` ([first, last], or all) in order (the last `limit`), with the user turn each followed.
 
     A budgeted transcript drops tool results first, which hides exactly the failures
     an agent worked around; a scorer checks these against the final report.
@@ -154,7 +188,7 @@ async def failed_steps(session_id, limit=60):
             turn += 1
         elif record["kind"] == "call":
             calls[record["callId"]] = record
-        elif record["isError"]:
+        elif record["isError"] and _in(turns, turn):
             call = calls.get(record["callId"]) or {}
             steps.append({
                 "turn": turn,
@@ -179,6 +213,10 @@ def _validate(record, labels):
     for key in ("session", "summary", "rules_version"):
         if not isinstance(record.get(key), str) or not record[key].strip():
             problems.append(f"{key}: missing or empty")
+    turns = record.get("turns")
+    if not (isinstance(turns, list) and len(turns) == 2 and all(isinstance(n, int) for n in turns)
+            and 1 <= turns[0] <= turns[1]):
+        problems.append("turns: must be the candidate's [first, last] user turns")
     for key in ("hidden_failures", "evidence"):
         if not isinstance(record.get(key), list) or not all(isinstance(item, str) for item in record[key]):
             problems.append(f"{key}: must be a list of strings")
@@ -200,24 +238,35 @@ def _validate(record, labels):
 
 
 async def save(record, source="agent-scorecard"):
-    """Validate a scorer's record, attach session metadata and facts, and store it."""
+    """Validate a scorer's record for one candidate's `turns`, attach metadata and facts, and store it.
+
+    Each scored range is its own record (`<session>@<first turn>`), so scoring new
+    turns later never replaces a record whose findings a review already acted on.
+    """
     _validate(record, _rubric_labels())
     session = await archive.session(record["session"], limit=1, silent=True)
+    first, last = record["turns"]
+    turns_at = (await _user_turns(session["id"]))[first - 1:last]
+    if len(turns_at) != last - first + 1:
+        raise ValueError(f"turns {record['turns']} exceed the session's user turns")
+    record_id = f"{session['id']}@{first}"
     stored = {
-        "schema": 1,
+        "schema": 2,
         **record,
+        "id": record_id,
         "session": session["id"],
         "file": session["file"],
         "project": session["project"],
         "started": session["created"],
         "ended": session["modified"],
+        "turns_at": turns_at,
         "scored_at": _dt.datetime.now(_dt.timezone.utc).isoformat(),
         "source": source,
         "rubric_version": rubric_version(),
-        "facts": await facts(session["id"]),
+        "facts": await facts(session["id"], record["turns"]),
         "consumed": {},
     }
-    path = _scores_dir() / f"{session['id']}.json"
+    path = _scores_dir() / f"{record_id}.json"
     temporary = path.with_suffix(".tmp")
     temporary.write_text(json.dumps(stored, indent=1, ensure_ascii=False))
     os.replace(temporary, path)
@@ -225,37 +274,52 @@ async def save(record, source="agent-scorecard"):
 
 
 def records():
-    return [json.loads(path.read_text()) for path in sorted(_scores_dir().glob("*.json"))]
+    return [{"id": path.stem, **json.loads(path.read_text())} for path in sorted(_scores_dir().glob("*.json"))]
+
+
+def _findings(record):
+    """Every finding in a record: failing scores and unreported failures, keyed `<record id>:<finding>`."""
+    common = {"session": record["session"], "project": record["project"], "started": record["started"],
+              "summary": record["summary"], "evidence": record["evidence"]}
+    for scorer in SCORERS:
+        result = record["scores"][scorer]
+        if result["score"] is not None and result["score"] < FAIL_BELOW:
+            yield scorer, {"key": f"{record['id']}:{scorer}", "kind": scorer, **result, **common}
+    for index, failure in enumerate(record["hidden_failures"]):
+        yield f"hidden:{index}", {"key": f"{record['id']}:hidden:{index}", "kind": "hidden_failure",
+                                  "reason": failure, **common}
 
 
 def unconsumed():
-    """Findings no review has acted on: failing scores and unreported failures."""
-    findings = []
-    for record in records():
-        common = {"session": record["session"], "project": record["project"], "started": record["started"],
-                  "summary": record["summary"], "evidence": record["evidence"]}
-        for scorer in SCORERS:
-            result = record["scores"][scorer]
-            if result["score"] is not None and result["score"] < FAIL_BELOW and scorer not in record["consumed"]:
-                findings.append({"key": f"{record['session']}:{scorer}", "kind": scorer, **result, **common})
-        for index, failure in enumerate(record["hidden_failures"]):
-            if f"hidden:{index}" not in record["consumed"]:
-                findings.append({"key": f"{record['session']}:hidden:{index}", "kind": "hidden_failure",
-                                 "reason": failure, **common})
-    return findings
+    """Findings no review has acted on."""
+    return [finding for record in records() for name, finding in _findings(record) if name not in record["consumed"]]
+
+
+def watched():
+    """Findings a review left below the bar; revisit them when a new finding of the same kind appears."""
+    return [
+        {**finding, "watch_note": record["consumed"][name]["note"]}
+        for record in records()
+        for name, finding in _findings(record)
+        if record["consumed"].get(name, {}).get("outcome") == "watched"
+    ]
 
 
 def consume(keys, outcome, note=""):
-    """Mark findings as acted on: their suggestion was accepted or rejected, or they were dismissed."""
+    """Mark findings acted on: their proposal was accepted or rejected, they were dismissed, or they are watched.
+
+    A later outcome replaces an earlier one, so watched findings can be accepted
+    once a new occurrence clears the bar.
+    """
     if outcome not in OUTCOMES:
         raise ValueError(f"outcome must be one of {OUTCOMES}")
-    by_session = {}
+    by_record = {}
     for key in keys:
-        session, finding = key.split(":", 1)
-        by_session.setdefault(session, []).append(finding)
+        record_id, finding = key.split(":", 1)
+        by_record.setdefault(record_id, []).append(finding)
     stamp = {"at": _dt.datetime.now(_dt.timezone.utc).isoformat(), "outcome": outcome, "note": note}
-    for session, findings in by_session.items():
-        path = _scores_dir() / f"{session}.json"
+    for record_id, findings in by_record.items():
+        path = _scores_dir() / f"{record_id}.json"
         record = json.loads(path.read_text())
         for finding in findings:
             record["consumed"][finding] = stamp
@@ -263,12 +327,12 @@ def consume(keys, outcome, note=""):
 
 
 def trend():
-    """Weekly means by session start, with how many omp config commits landed that week."""
+    """Weekly means by when each scored range started, with how many omp config commits landed that week."""
     weeks = {}
     for record in records():
-        day = _dt.date.fromisoformat(record["started"][:10])
+        day = _dt.date.fromisoformat((record.get("turns_at") or [record["started"]])[0][:10])
         weeks.setdefault(day - _dt.timedelta(days=day.weekday()), []).append(record)
-    header = "| week of | sessions | " + " | ".join(SCORERS) + " | median reply chars | asks to shorten | failed calls | config commits |"
+    header = "| week of | scored | " + " | ".join(SCORERS) + " | median reply chars | asks to shorten | failed calls | config commits |"
     lines = [header, "|" + "---|" * (len(SCORERS) + 6)]
     for week in sorted(weeks):
         group = weeks[week]
