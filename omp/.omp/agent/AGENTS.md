@@ -113,6 +113,8 @@ commands, and architectural decisions in the repository.
   Before fanning Linear reads out to them, run `%load ~/.omp/agent/linear_tool.py`
   in a Python eval cell and pass `tools: ["linear_view"]` on each task. Where a
   skill names `mcp__linear-server__get_issue`, the agent calls `linear_view`.
+- `linear issue list` and `linear issue query` need `--team ENG`; no default
+  team is configured.
 
 ## Tours and demos
 
