@@ -26,9 +26,9 @@ Read representative code and follow its patterns.
   wrappers, nesting, and abstractions for hypothetical future needs. Use named
   modules rather than index files except at package entry points or where
   conventions require them.
-- Comments should explain why, not narrate what. Refactor unclear code instead of
-  compensating with comments. Treat tests as readable, executable documentation;
-  make parameterized cases descriptive and easy to scan.
+- Comments are a last resort (see Code comments below). Refactor unclear code
+  instead of compensating with comments. Treat tests as readable, executable
+  documentation; make parameterized cases descriptive and easy to scan.
 - When a change breaks an existing test, update it to the new behavior. Never
   delete, skip, or weaken an existing test, or drop any of its assertions,
   without telling me first: name the test, say what it checked, and explain why
@@ -160,23 +160,20 @@ commands, and architectural decisions in the repository.
 - Never commit secrets: they belong in `~/.env-local` or a path `.gitignore`
   covers. Do not push unless I ask.
 
-## Code comments in Codenta repositories
+## Code comments
 
-Codenta's comment policy, proposed in #dev on 2026-12-02
-(https://codenta.slack.com/archives/C09SV9LNJPL/p1796261990946979). Follow it
-now in every Codenta repository; delete this section once the repository
-carries the policy itself. In those repositories the policy overrides this
-file's general comment lines and the repository's existing comment style.
-
-- A comment says what breaks if someone changes the code: an invariant the
-  type system can't express, or a footgun. Encode an invariant in a type before
-  reaching for a comment.
-- No ticket history or backstory in code. A one-line ticket reference
-  (`ENG-1234`) may stay; the story goes in the PR description or the Linear
-  ticket.
-- Comments don't grow: in each package a change touches, pay for a new comment
-  by trimming an existing one, so files get leaner every time they're touched.
-  Move any backstory worth keeping into the PR description as you trim.
+- Write a comment only for what a future editor needs and the code cannot
+  express: an invariant the type system can't hold, a constraint from outside
+  the code, a contract callers rely on, or a deliberate choice a reader would
+  otherwise "fix". Express everything else in the code: a name, a type, an
+  assertion, a test.
+- Never narrate what the code does, and never put history in code (why a
+  change was made, what used to happen, incident stories). History goes in
+  the commit message, PR description or ticket; a bare ticket ID may stay.
+- These rules hold in every repository and override its comment style. A
+  hook has a model judge every comment a session adds, and a session cannot
+  finish while a rejected one remains. Never modify, disable or work around
+  `~/.omp/agent/comment-policy` and its hook unless I ask.
 
 
 <!-- BEGIN AWS Agent Toolkit rules -->
