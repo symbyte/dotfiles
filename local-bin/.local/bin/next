@@ -3,11 +3,8 @@ set -euo pipefail
 
 repo="$HOME/projects/codenta/codenta-web"
 workspace=codenta-ai
-# The personal Linear views "Pick up next" (linear.app/codenta-ai/view/pick-up-next-17b210ea91a3)
-# and "Pick up next: blocked" (.../pick-up-next-blocked-7afab7916ece): one filter, split on
-# whether an open ticket blocks the issue.
+# The personal Linear view "Pick up next" (linear.app/codenta-ai/view/pick-up-next-17b210ea91a3).
 view=17b210ea91a3
-blocked_view=7afab7916ece
 
 fail() {
     printf 'next: %s\n' "$*" >&2
@@ -22,12 +19,12 @@ case "${1:-}" in
         cat <<'USAGE'
 Usage: next [--dry-run]
 
-Start the first workable ticket of the Linear views "Pick up next" and
-"Pick up next: blocked", taken together in priority order. An Urgent or High ticket
-that is blocked puts its open blockers, of any priority, in its place: the first
-workable one is taken, following blockers of blockers. Workable means an ENG ticket
-in Ready for Assignment, unassigned or yours, or yours in Assigned, In Progress or
-In Review, with no Zellij session yet. Skipped tickets are listed with the reason.
+Start the first workable ticket of the Linear view "Pick up next", in priority order.
+An Urgent or High ticket that is blocked puts its open blockers, of any priority, in
+its place: the first workable one is taken, following blockers of blockers. Workable
+means an ENG ticket in Ready for Assignment, unassigned or yours, or yours in Assigned,
+In Progress or In Review, with no Zellij session yet. Skipped tickets are listed with
+the reason.
 
 The ticket is claimed when it is in Ready for Assignment (assigned to you and moved
 to Assigned), then opened with `dev`: its ENG worktree (WT/eng-1234-...) when one
@@ -76,12 +73,13 @@ remember() {
     done
 }
 
-response="$(linear_cli api --variable "a=$view" --variable "b=$blocked_view" "query(\$a: String!, \$b: String!) {
-    a: customView(id: \$a) { issues(first: 250) { nodes { $fields } } }
-    b: customView(id: \$b) { issues(first: 250) { nodes { $fields } } } }")"
-remember < <(jq -r "[.data.a.issues.nodes[], .data.b.issues.nodes[]] | $order[] | $row" <<<"$response")
+# Linear's own blocked filter marks which tickets need their blockers looked up.
+response="$(linear_cli api --variable "id=$view" "query(\$id: String!) { customView(id: \$id) {
+    issues(first: 250) { nodes { $fields } }
+    unblocked: issues(first: 250, filter: { hasBlockedByRelations: { eq: false } }) { nodes { identifier } } } }")"
+remember < <(jq -r ".data.customView.issues.nodes | $order[] | $row" <<<"$response")
 queue=("${remembered[@]}")
-for id in $(jq -r '.data.a.issues.nodes[].identifier' <<<"$response"); do blockers[$id]=''; done
+for id in $(jq -r '.data.customView.unblocked.nodes[].identifier' <<<"$response"); do blockers[$id]=''; done
 
 load_blockers() {
     local id="$1" relations
