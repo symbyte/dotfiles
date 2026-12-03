@@ -5,6 +5,11 @@ repo="$HOME/projects/codenta/codenta-web"
 workspace=codenta-ai
 # The personal Linear view "Pick up next" (linear.app/codenta-ai/view/pick-up-next-17b210ea91a3).
 view=17b210ea91a3
+# Tickets we have been told not to work on, whatever their priority, and why. next
+# skips them, and they never count as a way to unblock another ticket.
+declare -A not_ours=(
+    [ENG-5897]='we were told not to work it (2026-12-03)'
+)
 
 fail() {
     printf 'next: %s\n' "$*" >&2
@@ -24,7 +29,7 @@ An Urgent or High ticket that is blocked puts its open blockers, of any priority
 its place: the first workable one is taken, following blockers of blockers. Workable
 means an ENG ticket in Ready for Assignment, unassigned or yours, or yours in Assigned,
 In Progress or In Review, with no Zellij session yet. Skipped tickets are listed with
-the reason.
+the reason. Tickets in the not_ours list at the top of this script are always skipped.
 
 The ticket is claimed when it is in Ready for Assignment (assigned to you and moved
 to Assigned), then opened with `dev`: its ENG worktree (WT/eng-1234-...) when one
@@ -141,6 +146,10 @@ skip() {
 resolve() {
     local id="$1" path="$2" blocker
     [[ -z "${dead[$id]:-}" && " $path " != *" $id "* ]] || return 1
+    if [[ -v "not_ours[$id]" ]]; then
+        skip "$id" "not ours: ${not_ours[$id]}"
+        return 1
+    fi
     [[ -v "blockers[$id]" ]] || load_blockers "$id"
     if [[ -z "${blockers[$id]}" ]]; then
         check "$id"
@@ -163,7 +172,7 @@ i=0
 while ((i < ${#queue[@]})); do
     id="${queue[i]}"
     pick=''
-    if [[ ! -v "blockers[$id]" && "${priority[$id]}" != [12] ]]; then
+    if [[ ! -v "not_ours[$id]" && ! -v "blockers[$id]" && "${priority[$id]}" != [12] ]]; then
         skip "$id" "blocked; only Urgent and High tickets put their blockers first"
     else
         resolve "$id" '' || true
