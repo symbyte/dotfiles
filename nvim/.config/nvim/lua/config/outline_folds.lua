@@ -52,7 +52,32 @@ local function test_body_ranges(buf)
   return ranges, "No tests found"
 end
 
-local outlines = { tests = test_body_ranges }
+-- 1-based line ranges over every function body, for any language whose
+-- nvim-treesitter-textobjects queries mark @function.outer. Each fold starts on the
+-- token before the body ({, :, =>, a closing paren), so the signature's last line
+-- heads the fold and its earlier lines stay visible.
+local function function_body_ranges(buf)
+  local parser = vim.treesitter.get_parser(buf, nil, { error = false })
+  local query = parser and vim.treesitter.query.get(parser:lang(), "textobjects")
+  if not query then
+    return nil, "Function outline needs a language with Treesitter textobjects"
+  end
+  local ranges, seen = {}, {}
+  for id, node in query:iter_captures(parser:parse()[1]:root(), buf, 0, -1) do
+    local body = query.captures[id] == "function.outer" and node:field("body")[1]
+    if body and not seen[node:id()] then
+      seen[node:id()] = true
+      local first = (body:prev_sibling() or node):start() + 1
+      local last = select(3, node:range()) + 1
+      if last > first then
+        table.insert(ranges, { first, last })
+      end
+    end
+  end
+  return ranges, "No functions found"
+end
+
+local outlines = { tests = test_body_ranges, functions = function_body_ranges }
 
 -- Folds the ranges the named outline collects in the current window, or restores the
 -- previous folds when that outline is already showing for this buffer.
