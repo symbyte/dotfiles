@@ -20,10 +20,11 @@ the Zellij session named after its directory. A live or exited session with that
 name is attached/resurrected as-is; otherwise a new session is created with the
 `dev` layout, rooted in the worktree.
 
-With NAME: create the worktree WT/NAME on branch NAME and open a new `dev` session
-named NAME for it. An existing local branch NAME is checked out, else origin/NAME
-is tracked, else NAME branches from a freshly fetched origin/main. Fails when the
-directory, a worktree with that name, or a session with that name already exists.
+With NAME: open the session of the repository worktree whose directory is named NAME,
+as the picker would. Without such a worktree, create WT/NAME on branch NAME and open
+a new `dev` session named NAME for it. An existing local branch NAME is checked out,
+else origin/NAME is tracked, else NAME branches from a freshly fetched origin/main.
+Fails when a session named NAME or the directory WT/NAME exists without that worktree.
 
 When the directory name starts with a ticket id (eng-1234-...), a newly created
 session's OMP pane starts the one-shot skill on ENG-1234.
@@ -86,13 +87,15 @@ if [[ -n "$new" ]]; then
     # NAME is the directory, branch, and session name at once.
     [[ "$new" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] && git check-ref-format --branch "$new" >/dev/null 2>&1 \
         || fail "invalid name: $new (letters, digits, '.', '_', '-'; must be a valid branch name)"
-    dir="$repo/WT/$new"
-    [[ -z "${session_state[$new]:-}" ]] || fail "Zellij session $new already exists; run dev without arguments to open it"
-    [[ ! -e "$dir" && ! -L "$dir" ]] || fail "$dir already exists"
-    # The picker names sessions after worktree directories, so they must stay unique.
+    # Session names follow worktree directories, so an existing worktree NAME is the one to open.
     for path in "${paths[@]}"; do
-        [[ "$path" != "$repo"/* || "${path##*/}" != "$new" ]] || fail "worktree $path already uses the name $new"
+        if [[ "$path" == "$repo"/* && "${path##*/}" == "$new" && -d "$path" ]]; then
+            open_session "$new" "$path"
+        fi
     done
+    dir="$repo/WT/$new"
+    [[ -z "${session_state[$new]:-}" ]] || fail "Zellij session $new exists, but no worktree is named $new"
+    [[ ! -e "$dir" && ! -L "$dir" ]] || fail "$dir already exists"
 
     if git -C "$repo" show-ref --verify --quiet "refs/heads/$new"; then
         git -C "$repo" worktree add "$dir" "$new"
