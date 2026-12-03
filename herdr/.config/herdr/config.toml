@@ -7,28 +7,59 @@ auto_switch = false
 [ui.toast]
 delivery = "system"
 
-# The Alt shortcuts from the Zellij config, so daily moves skip the prefix.
+# Direct shortcuts only, matching the Zellij Alt keys where an action exists in both.
+# Herdr cannot disable prefix mode, so the prefix sits on F20, which nothing sends,
+# and every prefix default is unbound ("") so the help screen lists one key per action.
+# Avoid Alt+[, Alt+], Alt+Shift+O/P/X/N: those bytes open escape sequences.
 [keys]
-focus_pane_left = ["prefix+h", "alt+h", "alt+left"]
-focus_pane_down = ["prefix+j", "alt+j", "alt+down"]
-focus_pane_up = ["prefix+k", "alt+k", "alt+up"]
-focus_pane_right = ["prefix+l", "alt+l", "alt+right"]
-new_tab = ["prefix+c", "alt+t"]
-split_vertical = ["prefix+v", "alt+n"]
-close_pane = ["prefix+x", "alt+x"]
-zoom = ["prefix+z", "alt+space"]
-# WezTerm on Windows sends Alt+[ and Alt+] as Shift+F11/F12; see .wezterm.lua.
-previous_tab = ["prefix+p", "alt+[", "shift+f11"]
-next_tab = ["prefix+n", "alt+]", "shift+f12"]
-move_tab_previous = "alt+i"
-move_tab_next = "alt+o"
-goto = ["prefix+g", "alt+g"]
-workspace_picker = ["prefix+w", "alt+w"]
+prefix = "f20"
+
+help = "alt+slash"
+detach = "alt+q"
+goto = "alt+g"
+workspace_picker = "alt+w"
 switch_workspace = "alt+1..9"
-# Uppercase J/K: Alt+Shift+letter goes out as ESC J / ESC K, which no escape sequence starts with.
 previous_workspace = "alt+shift+k"
 next_workspace = "alt+shift+j"
-help = ["prefix+?", "alt+slash"]
+new_workspace = "alt+shift+t"
+
+new_tab = "alt+t"
+# WezTerm on Windows sends Alt+[ and Alt+] as Shift+F11/F12; see .wezterm.lua.
+previous_tab = ["alt+[", "shift+f11"]
+next_tab = ["alt+]", "shift+f12"]
+move_tab_previous = "alt+i"
+move_tab_next = "alt+o"
+
+focus_pane_left = ["alt+h", "alt+left"]
+focus_pane_down = ["alt+j", "alt+down"]
+focus_pane_up = ["alt+k", "alt+up"]
+focus_pane_right = ["alt+l", "alt+right"]
+split_vertical = "alt+n"
+close_pane = "alt+x"
+zoom = "alt+space"
+resize_mode = "alt+r"
+copy_mode = "alt+s"
+
+# Mouse covers these: right-click menus rename and close; the sidebar menu opens settings.
+settings = ""
+reload_config = ""
+open_notification_target = ""
+new_worktree = ""
+rename_workspace = ""
+close_workspace = ""
+rename_tab = ""
+close_tab = ""
+switch_tab = ""
+rename_pane = ""
+edit_scrollback = ""
+swap_pane_left = ""
+swap_pane_down = ""
+swap_pane_up = ""
+swap_pane_right = ""
+cycle_pane_next = ""
+cycle_pane_previous = ""
+split_horizontal = ""
+toggle_sidebar = ""
 
 [[keys.command]]
 key = "alt+e"
