@@ -3,8 +3,11 @@ set -euo pipefail
 
 repo="$HOME/projects/codenta/codenta-web"
 workspace=codenta-ai
-# The personal Linear view "Pick up next" (linear.app/codenta-ai/view/pick-up-next-17b210ea91a3).
+# The personal Linear views "Pick up next" (linear.app/codenta-ai/view/pick-up-next-17b210ea91a3)
+# and "Pick up next: blocked" (.../pick-up-next-blocked-7afab7916ece): one filter, split on
+# whether an open ticket blocks the issue.
 view=17b210ea91a3
+blocked_view=7afab7916ece
 
 fail() {
     printf 'next: %s\n' "$*" >&2
@@ -19,12 +22,17 @@ case "${1:-}" in
         cat <<'USAGE'
 Usage: next [--dry-run]
 
-Take the top issue of the Linear view "Pick up next" (which hides blocked issues) that
-has no Zellij session yet and no other assignee. Claim it when it is in Ready for Assignment
-(assign it to you and move it to Assigned), then open it with `dev`: its ENG
-worktree (WT/eng-1234-...) when one exists, else its existing eng-1234... branch,
-else a new eng-1234-<title> branch from origin/main. A newly created session starts
-the one-shot skill on the issue. Skipped issues are listed with the reason.
+Start the first workable ticket of the Linear views "Pick up next" and
+"Pick up next: blocked", taken together in priority order. An Urgent or High ticket
+that is blocked puts its open blockers, of any priority, in its place: the first
+workable one is taken, following blockers of blockers. Workable means an ENG ticket
+in Ready for Assignment, unassigned or yours, or yours in Assigned, In Progress or
+In Review, with no Zellij session yet. Skipped tickets are listed with the reason.
+
+The ticket is claimed when it is in Ready for Assignment (assigned to you and moved
+to Assigned), then opened with `dev`: its ENG worktree (WT/eng-1234-...) when one
+exists, else its existing eng-1234... branch, else a new eng-1234-<title> branch
+from origin/main. A newly created session starts the one-shot skill on the ticket.
 
   -n, --dry-run  Print the pick, the claim, and the dev command without running them
   -h, --help     Show this help
@@ -42,20 +50,48 @@ repo="$(cd "$repo" && pwd -P)"
 
 linear_cli() { LINEAR_IGNORE_ENV_FILE=1 linear --workspace "$workspace" --no-input "$@"; }
 
-# Descending priority is Urgent first and No priority last, with ties in the order the
-# view shows them; this only matches the view while it is ordered by priority.
-response="$(linear_cli api --variable "id=$view" 'query($id: String!) { customView(id: $id) {
-        viewPreferencesValues { viewOrdering }
-        issues(first: 250, sort: [{ priority: { order: Descending } }]) {
-            nodes { identifier title priorityLabel state { name } assignee { name isMe } } } } }')"
-ordering="$(jq -r '.data.customView.viewPreferencesValues.viewOrdering' <<<"$response")"
-[[ "$ordering" == priority ]] || fail "view $view is ordered by $ordering; next assumes priority"
-# Slugs as codenta-worktrees names its worktrees. Read collapses empty tab fields, so the
-# owner is never empty and the slug, which can be, comes last.
+fields='identifier title priority priorityLabel prioritySortOrder state { name type } assignee { name isMe } team { key }'
 owner='.assignee | if . == null then "-" elif .isMe then "@me" else .name end'
-mapfile -t issues < <(jq -r ".data.customView.issues.nodes[] | [.identifier, .priorityLabel, .state.name, ($owner),
-    .title, (.title | ascii_downcase | gsub(\"[\u0027\u2019]\"; \"\") | gsub(\"[^a-z0-9]+\"; \"-\") | gsub(\"^-+|-+\$\"; \"\"))]
-    | @tsv" <<<"$response")
+# Linear's priority ordering: Urgent (1) to Low (4), No priority (0) last, ties by the
+# priority rank shown in its lists.
+order='sort_by((if .priority == 0 then 5 else .priority end), .prioritySortOrder)'
+# Read collapses empty tab fields, so the owner is never empty and the slug, which can
+# be, comes last. Slugs as codenta-worktrees names its worktrees.
+row="[.identifier, .priority, .priorityLabel, .state.name, .state.type, ($owner), .team.key, .title,
+    (.title | ascii_downcase | gsub(\"[\u0027\u2019]\"; \"\") | gsub(\"[^a-z0-9]+\"; \"-\") | gsub(\"^-+|-+\$\"; \"\"))]
+    | @tsv"
+
+declare -A priority=() label=() state=() kind=() assignee=() team=() title=() slug=()
+# Open blockers per ticket, space-separated in priority order; unset until known.
+declare -A blockers=()
+# Reads ticket rows into the arrays above and their ids into remembered. Not run in a
+# subshell, or the arrays would stay empty.
+remember() {
+    local id p l s k a t ti sl
+    remembered=()
+    while IFS=$'\t' read -r id p l s k a t ti sl; do
+        priority[$id]=$p label[$id]=$l state[$id]=$s kind[$id]=$k assignee[$id]=$a team[$id]=$t
+        title[$id]=$ti slug[$id]=$sl
+        remembered+=("$id")
+    done
+}
+
+response="$(linear_cli api --variable "a=$view" --variable "b=$blocked_view" "query(\$a: String!, \$b: String!) {
+    a: customView(id: \$a) { issues(first: 250) { nodes { $fields } } }
+    b: customView(id: \$b) { issues(first: 250) { nodes { $fields } } } }")"
+remember < <(jq -r "[.data.a.issues.nodes[], .data.b.issues.nodes[]] | $order[] | $row" <<<"$response")
+queue=("${remembered[@]}")
+for id in $(jq -r '.data.a.issues.nodes[].identifier' <<<"$response"); do blockers[$id]=''; done
+
+load_blockers() {
+    local id="$1" relations
+    relations="$(linear_cli api --variable "id=$id" "query(\$id: String!) { issue(id: \$id) {
+        inverseRelations(first: 250) { nodes { type issue { $fields } } } } }")"
+    remember < <(jq -r "[.data.issue.inverseRelations.nodes[] | select(.type == \"blocks\"
+        and (.issue.state.type | IN(\"completed\", \"canceled\", \"duplicate\") | not)) | .issue] | $order[] | $row" \
+        <<<"$relations")
+    blockers[$id]="${remembered[*]}"
+}
 
 declare -A sessions=()
 while IFS= read -r line; do
@@ -70,51 +106,111 @@ mapfile -t branches < <(git -C "$repo" for-each-ref --format='%(refname:lstrip=2
     && git -C "$repo" for-each-ref --format='%(refname:lstrip=3)' refs/remotes/origin/)
 
 shopt -s nocasematch
-for issue in "${issues[@]}"; do
-    IFS=$'\t' read -r id priority state assignee title slug <<<"$issue"
-    if [[ "$assignee" != - && "$assignee" != @me ]]; then
-        printf 'SKIP  %s  %s (assigned to %s)\n' "$id" "$title" "$assignee"
-        continue
-    fi
-    # dev starts the one-shot skill only for names that begin with the ticket id.
-    pattern="^${id}([^[:alnum:]]|$)"
-    name=''
+# dev starts the one-shot skill only for names that begin with the ticket id.
+worktree_of() {
+    local pattern="^$1([^[:alnum:]]|$)" worktree
     for worktree in "${worktrees[@]}"; do
-        if [[ "$worktree" =~ $pattern ]]; then name="$worktree"; break; fi
+        if [[ "$worktree" =~ $pattern ]]; then printf '%s' "$worktree"; return; fi
     done
-    if [[ -n "$name" && -n "${sessions[$name]:-}" ]]; then
-        printf 'SKIP  %s  %s (Zellij session %s)\n' "$id" "$title" "$name"
+}
+
+# Sets why to the reason one-shot could not start the ticket now, or to nothing.
+check() {
+    local id="$1" worktree
+    why=''
+    if [[ "${team[$id]}" != ENG ]]; then
+        why="team ${team[$id]}"
+    elif [[ "${assignee[$id]}" != - && "${assignee[$id]}" != @me ]]; then
+        why="assigned to ${assignee[$id]}"
+    elif ! [[ "${state[$id]}" == 'Ready for Assignment' \
+        || ("${assignee[$id]}" == @me && "${kind[$id]}" =~ ^(unstarted|started)$) ]]; then
+        why="${state[$id]}"
+    else
+        worktree="$(worktree_of "$id")"
+        if [[ -n "$worktree" && -n "${sessions[$worktree]:-}" ]]; then why="Zellij session $worktree"; fi
+    fi
+}
+
+declare -A dead=()
+skip() {
+    dead[$1]=1
+    printf 'SKIP  %s  %s (%s)\n' "$1" "${title[$1]}" "$2"
+}
+
+# Finds the ticket to work first so that $1 can move: $1 itself when nothing open blocks
+# it, else the first ticket its blockers resolve to, in priority order. Sets pick, and
+# route to the tickets it unblocks, nearest first.
+resolve() {
+    local id="$1" path="$2" blocker
+    [[ -z "${dead[$id]:-}" && " $path " != *" $id "* ]] || return 1
+    [[ -v "blockers[$id]" ]] || load_blockers "$id"
+    if [[ -z "${blockers[$id]}" ]]; then
+        check "$id"
+        if [[ -z "$why" ]]; then
+            pick="$id"
+            route="$path"
+            return 0
+        fi
+        skip "$id" "$why"
+        return 1
+    fi
+    for blocker in ${blockers[$id]}; do
+        resolve "$blocker" "$id $path" && return 0
+    done
+    skip "$id" "blocked by ${blockers[$id]// /, }"
+    return 1
+}
+
+i=0
+while ((i < ${#queue[@]})); do
+    id="${queue[i]}"
+    pick=''
+    if [[ ! -v "blockers[$id]" && "${priority[$id]}" != [12] ]]; then
+        skip "$id" "blocked; only Urgent and High tickets put their blockers first"
+    else
+        resolve "$id" '' || true
+    fi
+    if [[ -z "$pick" ]]; then
+        i=$((i + 1))
         continue
     fi
+
+    name="$(worktree_of "$pick")"
     if [[ -z "$name" ]]; then
+        pattern="^${pick}([^[:alnum:]]|$)"
         matches=()
         for branch in "${branches[@]}"; do
             if [[ "$branch" =~ $pattern && " ${matches[*]} " != *" $branch "* ]]; then matches+=("$branch"); fi
         done
-        ((${#matches[@]} <= 1)) || fail "several branches match $id: ${matches[*]}"
+        ((${#matches[@]} <= 1)) || fail "several branches match $pick: ${matches[*]}"
         if ((${#matches[@]})); then
             name="${matches[0]}"
         else
             # At most 30 characters of whole words keeps Zellij session names readable.
-            while ((${#slug} > 30)) && [[ "$slug" == *-* ]]; do slug="${slug%-*}"; done
-            name="${id,,}${slug:+-${slug:0:30}}"
+            short="${slug[$pick]}"
+            while ((${#short} > 30)) && [[ "$short" == *-* ]]; do short="${short%-*}"; done
+            name="${pick,,}${short:+-${short:0:30}}"
         fi
     fi
-    printf 'NEXT  %s  %s (%s, %s)\n' "$id" "$title" "$priority" "$state"
-    if [[ "$state" == 'Ready for Assignment' ]]; then
+    printf 'NEXT  %s  %s (%s, %s)\n' "$pick" "${title[$pick]}" "${label[$pick]}" "${state[$pick]}"
+    route="${route% }"
+    [[ -z "$route" ]] || printf '      first, because it blocks %s\n' "${route// /, which blocks }"
+    if [[ "${state[$pick]}" == 'Ready for Assignment' ]]; then
         if $dry_run; then
-            printf 'claim: assign %s to you and move it to Assigned\n' "$id"
+            printf 'claim: assign %s to you and move it to Assigned\n' "$pick"
         else
-            linear_cli issue update "$id" --assignee @me --state Assigned >/dev/null
+            linear_cli issue update "$pick" --assignee @me --state Assigned >/dev/null
             # Linear has no conditional write: a teammate claiming at the same moment shows up
-            # only when reading the issue back.
-            claim="$(linear_cli api --variable "id=$id" 'query($id: String!) { issue(id: $id) {
+            # only when reading the ticket back. Retrying this queue entry then routes around it.
+            claim="$(linear_cli api --variable "id=$pick" 'query($id: String!) { issue(id: $id) {
                 state { name } assignee { name isMe } } }' | jq -r ".data.issue | [.state.name, ($owner)] | @tsv")"
             if [[ "$claim" != $'Assigned\t@me' ]]; then
-                printf 'TAKEN %s  %s (now %s)\n' "$id" "$title" "${claim/$'\t'/, }"
+                IFS=$'\t' read -r 'state[$pick]' 'assignee[$pick]' <<<"$claim"
+                [[ "${assignee[$pick]}" != @me ]] || fail "claiming $pick left it ${state[$pick]} instead of Assigned"
+                printf 'TAKEN %s  %s (now %s, %s)\n' "$pick" "${title[$pick]}" "${state[$pick]}" "${assignee[$pick]}"
                 continue
             fi
-            printf 'CLAIMED %s (Assigned to you)\n' "$id"
+            printf 'CLAIMED %s (Assigned to you)\n' "$pick"
         fi
     fi
     if $dry_run; then
@@ -123,4 +219,4 @@ for issue in "${issues[@]}"; do
     fi
     exec dev "$name"
 done
-printf 'Nothing to pick up: every issue in Pick up next already has a Zellij session.\n'
+printf 'Nothing to pick up: no ticket in Pick up next, or blocking one, can be started now.\n'
