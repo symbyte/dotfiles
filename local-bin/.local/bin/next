@@ -19,13 +19,14 @@ case "${1:-}" in
         cat <<'USAGE'
 Usage: next [--dry-run]
 
-Take the top issue of the Linear view "Pick up next" that has no Zellij session yet
-and open it with `dev`: its ENG worktree (WT/eng-1234-...) when one exists, else its
-existing eng-1234... branch, else a new eng-1234-<title> branch from origin/main.
-A newly created session starts the one-shot skill on the issue, which claims it.
-Issues whose worktree already has a session are skipped and listed.
+Take the top issue of the Linear view "Pick up next" that has no Zellij session yet,
+no open blocking issue, and no other assignee. Claim it when it is in Ready for Assignment
+(assign it to you and move it to Assigned), then open it with `dev`: its ENG
+worktree (WT/eng-1234-...) when one exists, else its existing eng-1234... branch,
+else a new eng-1234-<title> branch from origin/main. A newly created session starts
+the one-shot skill on the issue. Skipped issues are listed with the reason.
 
-  -n, --dry-run  Print the pick and the dev command without running it
+  -n, --dry-run  Print the pick, the claim, and the dev command without running them
   -h, --help     Show this help
 USAGE
         exit 0
@@ -39,19 +40,22 @@ for tool in git jq linear zellij dev; do
 done
 repo="$(cd "$repo" && pwd -P)"
 
+linear_cli() { LINEAR_IGNORE_ENV_FILE=1 linear --workspace "$workspace" --no-input "$@"; }
+
 # Descending priority is Urgent first and No priority last, with ties in the order the
 # view shows them; this only matches the view while it is ordered by priority.
-response="$(LINEAR_IGNORE_ENV_FILE=1 linear --workspace "$workspace" --no-input api \
-    --variable "id=$view" 'query($id: String!) { customView(id: $id) {
+response="$(linear_cli api --variable "id=$view" 'query($id: String!) { customView(id: $id) {
         viewPreferencesValues { viewOrdering }
         issues(first: 250, sort: [{ priority: { order: Descending } }]) {
-            nodes { identifier title priorityLabel state { name } } } } }')"
+            nodes { identifier title priorityLabel state { name } assignee { name isMe } } } } }')"
 ordering="$(jq -r '.data.customView.viewPreferencesValues.viewOrdering' <<<"$response")"
 [[ "$ordering" == priority ]] || fail "view $view is ordered by $ordering; next assumes priority"
-# Slugs as codenta-worktrees names its worktrees; last, because read collapses empty tab fields.
-mapfile -t issues < <(jq -r '.data.customView.issues.nodes[] | [.identifier, .priorityLabel, .state.name, .title,
-    (.title | ascii_downcase | gsub("[\u0027\u2019]"; "") | gsub("[^a-z0-9]+"; "-") | gsub("^-+|-+$"; ""))]
-    | @tsv' <<<"$response")
+# Slugs as codenta-worktrees names its worktrees. Read collapses empty tab fields, so the
+# owner is never empty and the slug, which can be, comes last.
+owner='.assignee | if . == null then "-" elif .isMe then "@me" else .name end'
+mapfile -t issues < <(jq -r ".data.customView.issues.nodes[] | [.identifier, .priorityLabel, .state.name, ($owner),
+    .title, (.title | ascii_downcase | gsub(\"[\u0027\u2019]\"; \"\") | gsub(\"[^a-z0-9]+\"; \"-\") | gsub(\"^-+|-+\$\"; \"\"))]
+    | @tsv" <<<"$response")
 
 declare -A sessions=()
 while IFS= read -r line; do
@@ -67,7 +71,11 @@ mapfile -t branches < <(git -C "$repo" for-each-ref --format='%(refname:lstrip=2
 
 shopt -s nocasematch
 for issue in "${issues[@]}"; do
-    IFS=$'\t' read -r id priority state title slug <<<"$issue"
+    IFS=$'\t' read -r id priority state assignee title slug <<<"$issue"
+    if [[ "$assignee" != - && "$assignee" != @me ]]; then
+        printf 'SKIP  %s  %s (assigned to %s)\n' "$id" "$title" "$assignee"
+        continue
+    fi
     # dev starts the one-shot skill only for names that begin with the ticket id.
     pattern="^${id}([^[:alnum:]]|$)"
     name=''
@@ -76,6 +84,16 @@ for issue in "${issues[@]}"; do
     done
     if [[ -n "$name" && -n "${sessions[$name]:-}" ]]; then
         printf 'SKIP  %s  %s (Zellij session %s)\n' "$id" "$title" "$name"
+        continue
+    fi
+    # one-shot stops on an open blocker, and a claim would hold an issue nobody can work on.
+    # Fetched per candidate: relations nested in the view query exceed Linear's complexity limit.
+    blocked_by="$(linear_cli api --variable "id=$id" 'query($id: String!) { issue(id: $id) {
+        inverseRelations(first: 250) { nodes { type issue { identifier state { type } } } } } }' \
+        | jq -r '[.data.issue.inverseRelations.nodes[] | select(.type == "blocks"
+            and (.issue.state.type | IN("completed", "canceled") | not)) | .issue.identifier] | join(", ")')"
+    if [[ -n "$blocked_by" ]]; then
+        printf 'SKIP  %s  %s (blocked by %s)\n' "$id" "$title" "$blocked_by"
         continue
     fi
     if [[ -z "$name" ]]; then
@@ -93,6 +111,22 @@ for issue in "${issues[@]}"; do
         fi
     fi
     printf 'NEXT  %s  %s (%s, %s)\n' "$id" "$title" "$priority" "$state"
+    if [[ "$state" == 'Ready for Assignment' ]]; then
+        if $dry_run; then
+            printf 'claim: assign %s to you and move it to Assigned\n' "$id"
+        else
+            linear_cli issue update "$id" --assignee @me --state Assigned >/dev/null
+            # Linear has no conditional write: a teammate claiming at the same moment shows up
+            # only when reading the issue back.
+            claim="$(linear_cli api --variable "id=$id" 'query($id: String!) { issue(id: $id) {
+                state { name } assignee { name isMe } } }' | jq -r ".data.issue | [.state.name, ($owner)] | @tsv")"
+            if [[ "$claim" != $'Assigned\t@me' ]]; then
+                printf 'TAKEN %s  %s (now %s)\n' "$id" "$title" "${claim/$'\t'/, }"
+                continue
+            fi
+            printf 'CLAIMED %s (Assigned to you)\n' "$id"
+        fi
+    fi
     if $dry_run; then
         printf 'dev %s\n' "$name"
         exit 0
