@@ -7,7 +7,7 @@ modelRoles:
   memory: "@tiny"
   vision: anthropic/claude-opus-5-5
   advisor: anthropic/claude-opus-5-5:high
-  default: anthropic/claude-opus-5-5
+  default: anthropic/claude-opus-5-5:high
   local: ollama/qwen3.5:35b-agent
 symbolPreset: nerd
 composer:
