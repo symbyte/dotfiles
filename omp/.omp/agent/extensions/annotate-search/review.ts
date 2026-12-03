@@ -8,9 +8,19 @@ import { type Block, defineRolePainter, type PaintContext, painterFor } from "@o
 import { padTo, replaceTabs, sliceColumns, truncate, truncateStart, visibleWidth, wrapChars } from "@oh-my-pi/pi-tui/text/width";
 import type { Theme } from "@oh-my-pi/pi-tui/theme/contract";
 import { sanitizeText } from "@oh-my-pi/pi-utils";
+import { type Motion, Scroll } from "./scroll";
 import { type Direction, Search } from "./search";
 
 type Review = AnnotationReviewModel;
+
+const MOTIONS = new Map<string, Motion>([
+	["ctrl+d", "halfDown"],
+	["ctrl+u", "halfUp"],
+	["ctrl+f", "pageDown"],
+	["ctrl+b", "pageUp"],
+	["ctrl+e", "lineDown"],
+	["ctrl+y", "lineUp"],
+]);
 
 /** What the footer reports after a search ran, until the next key. */
 type Notice =
@@ -114,7 +124,7 @@ function typingKey(review: Review, session: Extract<Session, { kind: "typing" }>
 	moveTo(review, hit?.index ?? origin);
 }
 
-/** A key the search takes, or undefined to hand it to omp's review. */
+/** A key the search or scrolling takes, or undefined to hand it to omp's review. */
 function onKey(review: Review, id: string, text: string | undefined): boolean | undefined {
 	if (!painted.has(review) || review.finished) return undefined;
 	const session = sessions.get(review) ?? IDLE;
@@ -122,6 +132,7 @@ function onKey(review: Review, id: string, text: string | undefined): boolean | 
 	else {
 		if (review.annotating || review.chooser || review.focus !== "diff") return undefined;
 		const { last, highlight } = session;
+		const motion = MOTIONS.get(id);
 		if (text === "/" || text === "?") {
 			const draft: Search = { query: "", direction: text === "/" ? "forward" : "backward" };
 			sessions.set(review, { kind: "typing", draft, origin: review.sourceIndex, last, highlight });
@@ -132,7 +143,15 @@ function onKey(review: Review, id: string, text: string | undefined): boolean | 
 				settle(review, search, review.sourceIndex, last);
 			}
 		} else if (id === "ctrl+l") sessions.set(review, { kind: "idle", last, highlight: false });
-		else {
+		// omp's own bindings win: Ctrl+E opens the external editor by default.
+		else if (motion && id !== review.externalEditorKey) {
+			const frame = review.reference();
+			const view = { offset: frame.offset, rows: frame.bodyRows, maxOffset: frame.maxOffset, rowBySource: frame.rowBySource };
+			const { offset, sourceIndex } = Scroll.move(motion, view, review.sourceIndex);
+			review.offset = offset;
+			moveTo(review, sourceIndex);
+			sessions.set(review, { kind: "idle", last, highlight });
+		} else {
 			if (session.notice) sessions.set(review, { kind: "idle", last, highlight });
 			return undefined;
 		}

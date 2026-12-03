@@ -35,8 +35,12 @@ function findReview(node: UiNode): AnnotationReviewModel | undefined {
 	return node.props().term?.review ?? node.children().map(findReview).find(Boolean);
 }
 
-/** A stand-in command context whose `ui.custom` hands the mounted overlay node to `onMount`. */
-function overlayContext(columns: number, onMount: (node: UiNode, done: (value: undefined) => void) => void): never {
+/** A stand-in command context whose `ui.custom` hands the mounted overlay node to `onMount`; `keys` maps keybinding actions to their keys. */
+function overlayContext(
+	columns: number,
+	onMount: (node: UiNode, done: (value: undefined) => void) => void,
+	keys: Readonly<Record<string, string[]>> = {},
+): never {
 	const ui = { size: () => ({ columns, rows: ROWS }), requestRender() {}, suspend: async <T>(run: () => T) => run() };
 	const ctx = {
 		cwd: process.cwd(),
@@ -45,7 +49,7 @@ function overlayContext(columns: number, onMount: (node: UiNode, done: (value: u
 			notify() {},
 			custom: (factory: (...args: unknown[]) => UiNode) => {
 				const { promise, resolve } = Promise.withResolvers<undefined>();
-				onMount(factory(ui, theme, { keysFor: () => [] }, resolve), resolve);
+				onMount(factory(ui, theme, { keysFor: (action: string) => keys[action] ?? [] }, resolve), resolve);
 				return promise;
 			},
 		},
@@ -76,9 +80,9 @@ function inverseRuns(row: string): string[] {
 }
 
 /** Mount omp's own overlay `columns` wide and paint it with the terminal painters. */
-async function mount<T>(columns: number, open: (ctx: never) => Promise<T>): Promise<Overlay> {
+async function mount<T>(columns: number, open: (ctx: never) => Promise<T>, keys?: Readonly<Record<string, string[]>>): Promise<Overlay> {
 	const ready = Promise.withResolvers<{ node: UiNode; finish(): void }>();
-	const opened = open(overlayContext(columns, (node, done) => ready.resolve({ node, finish: () => done(undefined) })));
+	const opened = open(overlayContext(columns, (node, done) => ready.resolve({ node, finish: () => done(undefined) }), keys));
 	const { node, finish } = await ready.promise;
 	const env = staticEnvironment(theme);
 	const paint = () => [...paintNode(env, node, columns).rows];
@@ -282,11 +286,68 @@ async function verifyDiff(): Promise<void> {
 	}
 }
 
+/** The view's scroll offset and the cursor's line after `id`, once painted. */
+function scrolled(overlay: Overlay, id: string): [number, number] {
+	overlay.press(id);
+	return [overlay.review.offset, overlay.review.sourceIndex];
+}
+
+async function verifyScroll(): Promise<void> {
+	// 100 one-row lines in a 20-row view: Ctrl+D/U move 10 rows, Ctrl+F/B 18.
+	const text = Array.from({ length: 100 }, (_, i) => `line ${i + 1}`).join("\n");
+	const overlay = await mount(60, ctx => showTextReviewOverlay(ctx, { id: "reply", kind: "message", label: "Reply", text }));
+	try {
+		assert.equal(overlay.review.reference().bodyRows, 20);
+		assert.deepEqual(scrolled(overlay, "ctrl+d"), [10, 10], "Ctrl+D scrolls half a view and moves the cursor as far");
+		assert.deepEqual(scrolled(overlay, "ctrl+d"), [20, 20]);
+		assert.deepEqual(scrolled(overlay, "ctrl+u"), [10, 10], "Ctrl+U scrolls back up");
+		assert.deepEqual(scrolled(overlay, "ctrl+f"), [28, 28], "Ctrl+F pages down a view less two rows, the cursor onto the top line");
+		assert.deepEqual(scrolled(overlay, "ctrl+b"), [10, 28], "Ctrl+B pages up, leaving a cursor that is still in view");
+		assert.deepEqual(scrolled(overlay, "ctrl+y"), [9, 28], "Ctrl+Y scrolls one row, the cursor staying put");
+		assert.deepEqual(scrolled(overlay, "ctrl+e"), [9, 28], "Ctrl+E stays omp's external editor key");
+
+		overlay.press("G", "G");
+		assert.deepEqual(scrolled(overlay, "ctrl+f"), [80, 99], "Ctrl+F at the end moves the cursor to the last line");
+		for (let i = 0; i < 14; i++) overlay.press("k", "k");
+		assert.deepEqual(scrolled(overlay, "ctrl+d"), [80, 95], "Ctrl+D still moves the cursor when the view cannot scroll");
+		assert.deepEqual(scrolled(overlay, "ctrl+d"), [80, 99], "but not past the last line");
+		overlay.press("g", "g");
+		overlay.press("j", "j");
+		assert.deepEqual(scrolled(overlay, "ctrl+b"), [0, 0], "Ctrl+B at the top moves the cursor to the first line");
+
+		// "line 2" matches line 2, then lines 20-29, which stay in view after the scroll.
+		type(overlay, "/line 2");
+		overlay.press("enter");
+		assert.deepEqual(scrolled(overlay, "ctrl+d"), [10, 11]);
+		assert.match(overlay.footer(), /↑\/↓ line/, "scrolling clears the search message");
+		assert.ok(overlay.marks().includes("line 2"), "and keeps the highlights");
+	} finally {
+		await overlay.close();
+	}
+
+	// A first line wrapping onto six rows: motions count rows, not lines.
+	const wrapped = ["x".repeat(300), ...Array.from({ length: 99 }, (_, i) => `line ${i + 2}`)].join("\n");
+	const rows = await mount(
+		60,
+		ctx => showTextReviewOverlay(ctx, { id: "wrapped", kind: "message", label: "Reply", text: wrapped }),
+		{ "app.editor.external": ["ctrl+o"] },
+	);
+	try {
+		assert.equal(rows.review.reference().rowBySource[1], 6);
+		assert.deepEqual(scrolled(rows, "ctrl+d"), [10, 5], "Ctrl+D lands on the line ten rows down");
+		assert.deepEqual(scrolled(rows, "ctrl+e"), [11, 6], "Ctrl+E scrolls when the external editor is bound elsewhere, pushing the cursor down");
+		assert.deepEqual(scrolled(rows, "ctrl+y"), [10, 6]);
+	} finally {
+		await rows.close();
+	}
+}
+
 export default async function verifyAnnotateSearch(): Promise<void> {
 	ReviewSearch.install();
 	ReviewSearch.install();
 	await verifyText();
 	await verifyMarkdown();
 	await verifyDiff();
-	console.log("Annotate search verification passed: prompt, incremental moves, n/N and wrapping, smartcase, repeat, cancel, Backspace/Ctrl+U, not found, wrapped rows, Ctrl+L, focus and note guards, Tern, Markdown, diffs.");
+	await verifyScroll();
+	console.log("Annotate search verification passed: prompt, incremental moves, n/N and wrapping, smartcase, repeat, cancel, Backspace/Ctrl+U, not found, wrapped rows, Ctrl+L, focus and note guards, Tern, Markdown, diffs, Ctrl+D/U/F/B/E/Y scrolling.");
 }
