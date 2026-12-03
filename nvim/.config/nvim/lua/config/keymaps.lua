@@ -14,6 +14,7 @@ vim.keymap.set({ "n" }, "<leader>sG", LazyVim.pick("live_grep", { root = true })
 vim.keymap.set("n", "zT", function()
   require("config.outline_folds").toggle("tests")
 end, { desc = "Toggle test outline folds" })
-vim.keymap.set("n", "zB", function()
+-- Replaces the built-in zF (create a fold), which errors under LazyVim's expr folding.
+vim.keymap.set("n", "zF", function()
   require("config.outline_folds").toggle("functions")
 end, { desc = "Toggle function body folds" })
