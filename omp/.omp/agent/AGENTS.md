@@ -98,6 +98,9 @@ commands, and architectural decisions in the repository.
   from me to test it, and say what you need.
 - Label your own proposals as yours and new. Never write an idea you just had
   as if it were already agreed, in the design, or something I asked for.
+- In your report, name each step that failed and how you worked around it (a
+  skill that didn't load, a command that errored, a check you skipped), one
+  line each, so I can fix the cause.
 
 ## Linear access
 
