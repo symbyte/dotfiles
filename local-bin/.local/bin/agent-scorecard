@@ -5,18 +5,23 @@ usage() {
     cat <<'USAGE'
 Usage: agent-scorecard score [--project PATH] [--since WHEN] [--until WHEN]
                              [--min-idle HOURS] [--model MODEL] [--max-time DURATION]
+                             [--max-five-hour PCT] [--max-week PCT]
 
 Score OMP conversations about Codenta ENG tickets that were never scored or were
 resumed since, with the agent-scorecard skill, in a headless `omp -p` run that
 saves no session of its own. Exits 0 only when the run reports every selected
 conversation scored. Scores and the run's output go to ~/.omp/agent/scorecard.
+Scoring spends Claude plan usage, so it does not start while `omp usage` shows
+either Claude window at or over its limit.
 
   --project PATH      Only conversations whose working directory is PATH (default: all)
   --since WHEN        Only conversations active since WHEN (e.g. 2026-10-01, 8d)
   --until WHEN        Only conversations active before WHEN
   --min-idle HOURS    Skip conversations active in the last HOURS (default 2)
-  --model MODEL       Model for the scoring run (default: the omp default model)
+  --model MODEL       Model for the scoring run (default: opus; Haiku misjudged verbosity)
   --max-time DURATION Stop the run after DURATION (default 45m)
+  --max-five-hour PCT Do not start at or over PCT% of the 5-hour window (default 60; 100 skips)
+  --max-week PCT      Do not start at or over PCT% of the 7-day window (default 85; 100 skips)
   -h, --help          Show this help
 USAGE
 }
@@ -35,11 +40,13 @@ project='*'
 since=''
 until=''
 min_idle=2
-model=''
+model=opus
 max_time=45m
+max_five_hour=60
+max_week=85
 while (($#)); do
     case "$1" in
-        --project|--since|--until|--min-idle|--model|--max-time)
+        --project|--since|--until|--min-idle|--model|--max-time|--max-five-hour|--max-week)
             (($# >= 2)) && [[ -n "$2" ]] || fail "$1 requires a value"
             case "$1" in
                 --project) project="$(cd "$2" 2>/dev/null && pwd -P || printf '%s' "$2")" ;;
@@ -48,6 +55,8 @@ while (($#)); do
                 --min-idle) min_idle="$2" ;;
                 --model) model="$2" ;;
                 --max-time) max_time="$2" ;;
+                --max-five-hour) max_five_hour="$2" ;;
+                --max-week) max_week="$2" ;;
             esac
             shift 2
             ;;
@@ -56,7 +65,18 @@ while (($#)); do
     esac
 done
 [[ "$min_idle" =~ ^[0-9]+$ ]] || fail "--min-idle must be a whole number of hours"
+[[ "$max_five_hour" =~ ^[0-9]+$ && "$max_week" =~ ^[0-9]+$ ]] || fail "--max-five-hour and --max-week take whole percents"
 command -v omp >/dev/null || fail "Required command not found: omp"
+
+if ((max_five_hour < 100 || max_week < 100)); then
+    report="$(omp usage 2>&1 | sed 's/[█░]//g' || true)"
+    used() { grep -E "Claude $1 +[0-9]" <<<"$report" | grep -oE '[0-9]+(\.[0-9]+)?% used' | head -1 | grep -oE '^[0-9]+' || true; }
+    five_hour="$(used '5 Hour')"
+    week="$(used '7 Day')"
+    [[ -n "$five_hour" && -n "$week" ]] || fail "could not read Claude usage from \`omp usage\`; pass --max-five-hour 100 --max-week 100 to score anyway"
+    ((max_five_hour == 100 || five_hour < max_five_hour)) || fail "Claude 5-hour window is at ${five_hour}% (limit ${max_five_hour}%)"
+    ((max_week == 100 || week < max_week)) || fail "Claude 7-day window is at ${week}% (limit ${max_week}%)"
+fi
 
 logs="$HOME/.omp/agent/scorecard/logs"
 mkdir -p "$logs"

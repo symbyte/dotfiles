@@ -1,11 +1,11 @@
 ---
 name: agent-scorecard
-description: Score past OMP conversations about Codenta ENG tickets against rubrics (efficiency, code quality, procedure compliance, verbosity) and keep the scores; review the feedback no review has acted on yet and propose changes to the agent configuration. Use when asked to score sessions, run the scorecard, show score trends, or review scorecard feedback.
+description: Improve the agent configuration from past OMP conversations about Codenta ENG tickets. Scores them on rubrics (efficiency, code quality, procedure compliance, verbosity), keeps the scores as a review ledger, and turns findings no review has acted on into proposed config changes. Use when asked to run the scorecard, score sessions, review scorecard feedback, show score trends, or improve the agent setup from past conversations.
 ---
 
 # agent-scorecard
 
-Two procedures share one store: **Score** grades conversations about Codenta ENG tickets and saves one record per conversation; **Review** turns the findings no review has acted on into proposed configuration changes. Both run only when asked.
+Three procedures share one store: **Score** grades conversations about Codenta ENG tickets and saves one record per conversation; **Review** turns the findings no review has acted on into proposed configuration changes; **Loop** runs both end to end. Invoked without a named procedure, run **Loop**. Nothing runs on a schedule: only when asked.
 
 Load the helper first, in a Python eval cell:
 
@@ -14,6 +14,13 @@ Load the helper first, in a Python eval cell:
 ```
 
 It defines `candidates`, `transcript`, `failed_steps`, `facts`, `rules_at`, `save`, `unconsumed`, `consume`, `trend`. Records live in `~/.omp/agent/scorecard/scores/<session-id>.json`. Never copy transcripts, records, or quotes from them into `~/dotfiles`: that repository is public. Never send them anywhere outside this machine and the model provider.
+
+## Loop
+
+1. Check plan usage with `omp usage`. Scoring spends it. When the Claude 5-hour window is at 60% or more, or the 7-day window at 85% or more, report the figures and ask before going on.
+2. Score with `agent-scorecard score` in a background `bash` job; it takes several minutes and runs the Score procedure in a fresh headless session. It refuses to start over those usage limits; pass `--max-five-hour`/`--max-week` only with the user's say-so.
+3. Run **Review**.
+4. Report within the reply budget: conversations scored, the proposals applied and rejected, findings still unconsumed, and the `trend()` rows for weeks that changed.
 
 ## Score
 
@@ -45,14 +52,16 @@ Inputs: `project` (a session's working directory, or `"*"` for all), `since` and
    ```
 
    `code_quality` is `insufficient_evidence` (score `null`) unless the session shows the code change.
-5. More than 5 sessions: hand them to `task` subagents, 5 sessions each, all in one batch. Give each subagent this skill's path, its session ids, and the inputs; each loads the helper and saves its own records.
+5. More than 5 sessions: hand them to `task` subagents, 5 sessions each, all in one batch. Give each subagent this skill's path, its session ids, and the inputs; each loads the helper and saves its own records. Score with Opus: in a 2026-12-02 comparison, Haiku labeled every conversation `terse`, including one where the user complained of too many words.
 6. Finish with `len(await candidates(project=..., since=..., until=..., min_idle_hours=...))` as the count still unscored, and report scored and remaining counts. Running unattended (the `agent-scorecard` command), ask no questions and end with the line `SCORECARD-RESULT: scored=<n> remaining=<m>`.
 
 ## Review
 
 1. `findings = unconsumed()` and `trend()`. No findings: show the trend and stop.
-2. Group findings by root cause across sessions. Apply `references/improvement-bar.md`: propose a change only for a missing or wrong instruction on a surface you can name, seen in more than one session (or severe enough that one proves it), that would have prevented the failure.
-3. Check each candidate against the current configuration before proposing it. Drop what is already fixed.
-4. Name the owning surface for each proposal: global `AGENTS.md`, a skill, a hook or extension, `config.yml`, `WATCHDOG.md` (advisor), or a TTSR rule for a mechanical check. Draft the smallest change; prefer replacing guidance over appending.
-5. Write the full proposals (evidence, finding keys, diffs) to `~/.omp/agent/scorecard/reviews/<date>.md`. In chat, list each proposal in one line and ask which to apply, one card per proposal.
-6. Apply accepted proposals; for `~/dotfiles`, follow its commit rules. Then `consume(keys, "accepted" | "rejected", note)` for the findings each proposal cited, and `consume(keys, "dismissed", note)` for findings the user dismisses. Leave findings that cleared no bar unconsumed: a second occurrence may clear it later.
+2. Group findings by root cause across sessions, in a Python cell that builds a key list per group, so every finding lands in exactly one group: a specific cause wins over a general one. Apply `references/improvement-bar.md`: propose a change only for a missing or wrong instruction on a surface you can name, seen in more than one session (or severe enough that one proves it), that would have prevented the failure. A rule that exists and keeps being ignored calls for a check (hook, TTSR rule), not more wording.
+3. Check each candidate against the current configuration before proposing it. Findings it already fixes go in a **dismissed** group; findings the user has deferred before go in a **deferred** group.
+4. Name the owning surface for each proposal: global `AGENTS.md`, a skill, a hook or extension, `config.yml`, `WATCHDOG.md` (advisor), a TTSR rule for a mechanical check, or the environment (a tool to upgrade). Draft the smallest change; prefer replacing guidance over appending. Repository files the user shares with a team (codenta-web) are out of scope unless the user asks.
+5. Write the review to `~/.omp/agent/scorecard/reviews/<date>.md`: per proposal the surface, the draft, the finding count, and cited finding keys with their reasons; then the dismissed, deferred, and still-watched groups.
+6. Ask with one `ask` booldeck, one card per proposal (`yes="Apply" no="Reject"`), each card naming the change and its evidence count.
+7. Apply accepted proposals and verify each one runs (a hook in a headless `omp -p` run, a command's output). In `~/dotfiles`, one commit per proposal whose body cites `scorecard review <date>`; push only when asked.
+8. Record outcomes: `consume(keys, "accepted", note)` naming the commit or action, `consume(keys, "rejected", note)` for rejected proposals and the deferred group, `consume(keys, "dismissed", note)` for the dismissed group. Leave findings that cleared no bar unconsumed: a second occurrence may clear it later.

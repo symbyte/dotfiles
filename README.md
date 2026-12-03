@@ -161,19 +161,22 @@ one. Each record also carries measurements that need no model: failed tool calls
 reply length, and requests to shorten replies. Its Review procedure groups the
 findings no review has acted on and proposes changes to the agent configuration.
 
-Scoring runs only on demand:
+Everything runs only on demand. In OMP, `/skill:agent-scorecard` runs the whole
+loop: check plan usage, score, review, apply the proposals you accept, and record
+the outcome. Scoring alone:
 
 ```bash
 agent-scorecard score                      # every ticket conversation not yet reviewed
 agent-scorecard score --project PATH       # one working directory's conversations
 ```
 
-The command runs the skill in a headless `omp -p` session that is not saved, and
-uses the default model's plan usage. Scores and run logs live in
-`~/.omp/agent/scorecard`, outside this repository, because they quote
-conversations. The score records double as the review ledger: each holds the
-conversation's last activity when it was scored, so the next run picks up
-conversations never scored and those resumed since.
+The command runs the skill in a headless `omp -p` session that is not saved, on
+Opus, and spends Claude plan usage: it does not start while the 5-hour window is
+at 60% or the 7-day window at 85% (`--max-five-hour`/`--max-week` change that).
+Scores, reviews, and run logs live in `~/.omp/agent/scorecard`, outside this
+repository, because they quote conversations. The score records double as the
+review ledger: each holds the conversation's last activity when it was scored,
+so the next run picks up conversations never scored and those resumed since.
 
 ## Codenta session picker
 
