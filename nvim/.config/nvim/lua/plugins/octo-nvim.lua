@@ -27,6 +27,31 @@ local function show_pr_diff_in_delta()
   vim.cmd.startinsert()
 end
 
+-- Octo switches review files with nvim_win_set_buf, so each diff window's jumplist keeps
+-- the buffers of files reviewed earlier. Jumping back to one (<C-o> after gf) shows that
+-- file while Octo's layout still points at the newer one: review commands then act on the
+-- wrong file and the pair is no longer diffed. Selecting the shown file re-syncs them.
+local function follow_review_file(args)
+  local review = require("octo.reviews").get_current_review()
+  local layout = review and review.layout
+  local win = vim.api.nvim_get_current_win()
+  if not layout or (win ~= layout.left_winid and win ~= layout.right_winid) then
+    return
+  end
+  local current = layout:get_current_file()
+  for _, file in ipairs(layout.files) do
+    if file ~= current and (file.left_bufid == args.buf or file.right_bufid == args.buf) then
+      -- Deferred so the jump that entered the buffer finishes before Octo swaps both windows.
+      vim.schedule(function()
+        if vim.api.nvim_win_is_valid(win) and vim.api.nvim_win_get_buf(win) == args.buf then
+          layout:set_current_file(file)
+        end
+      end)
+      return
+    end
+  end
+end
+
 return {
   { "nvim-tree/nvim-web-devicons" },
   {
@@ -173,6 +198,10 @@ return {
         },
       })
       require("octo.commands").show_pr_diff = show_pr_diff_in_delta
+      vim.api.nvim_create_autocmd("BufEnter", {
+        group = vim.api.nvim_create_augroup("octo_follow_review_file", { clear = true }),
+        callback = follow_review_file,
+      })
     end,
     keys = {
       { "<leader>ga", "<cmd>Octo actions<cr>", desc = "actions" },
