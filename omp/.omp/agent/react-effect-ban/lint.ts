@@ -2,15 +2,14 @@ import { realpathSync } from "node:fs";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { extname, join } from "node:path";
+import type { Scanner, Source } from "../session-baseline/baseline.ts";
 
 // node_modules is installed next to the real files in dotfiles, not next to the stow links.
 const home = realpathSync(import.meta.dir);
 const oxlint = join(home, "node_modules", ".bin", "oxlint");
 const config = join(home, "oxlintrc.json");
 
-export const sourceFile = /\.(?:[cm]?tsx?|[cm]?jsx?)$/;
-
-export type Source = { readonly name: string; readonly text: string };
+const sourceFile = /\.(?:[cm]?tsx?|[cm]?jsx?)$/;
 
 export type Finding = {
 	/** `use`: code that calls or passes an effect hook. `load`: code holding the React module as a value. `unparsable`: the file could not be checked. */
@@ -81,3 +80,6 @@ export const lint = async (sources: readonly Source[]): Promise<Finding[][]> => 
 		await rm(dir, { recursive: true, force: true });
 	}
 };
+
+/** Effect code is matched anywhere in a repository, so moving an effect is not adding one. */
+export const effectScanner: Scanner<Finding> = { isSource: path => sourceFile.test(path), scan: lint, movable: finding => finding.kind === "use" };

@@ -2,7 +2,8 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync, unlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { captureFile, captureRepo, fileViolations, repoViolations } from "../baseline.ts";
+import { addedInFile, addedInRepo, captureFile, captureRepo } from "../../session-baseline/baseline.ts";
+import { effectScanner } from "../lint.ts";
 
 const effect = (body: string) => `import { useEffect } from "react";\nexport const C = () => {\n  useEffect(() => { ${body}; }, []);\n  return null;\n};\n`;
 const plain = 'export const D = () => null;\n';
@@ -37,9 +38,9 @@ const reported = async (committed: Files, uncommitted: Files, change: (root: str
 	git(root, "add", ".");
 	git(root, "commit", "-q", "--allow-empty", "-m", "start");
 	write(root, uncommitted);
-	const baseline = await captureRepo(root);
+	const baseline = await captureRepo(effectScanner, root);
 	change(root);
-	return (await repoViolations(baseline)).map(finding => `${finding.path}: ${finding.excerpt}`);
+	return (await addedInRepo(effectScanner, baseline)).map(finding => `${finding.path}: ${finding.excerpt}`);
 };
 
 describe("effects the session found are left alone", () => {
@@ -89,16 +90,16 @@ describe("effects the session writes are reported", () => {
 		const root = tempDir();
 		git(root, "init", "-q");
 		write(root, { "a.tsx": effect("one()") });
-		const baseline = await captureRepo(root);
+		const baseline = await captureRepo(effectScanner, root);
 		write(root, { "b.tsx": effect("two()") });
-		expect((await repoViolations(baseline)).map(finding => finding.path)).toEqual(["b.tsx"]);
+		expect((await addedInRepo(effectScanner, baseline)).map(finding => finding.path)).toEqual(["b.tsx"]);
 	});
 });
 
 test("files outside a repository are compared with how the session found them", async () => {
 	const file = join(tempDir(), "a.tsx");
 	writeFileSync(file, effect("one()"));
-	const before = await captureFile(file);
+	const before = await captureFile(effectScanner, file);
 	writeFileSync(file, `${effect("one()")}${effect("two()").replace("import { useEffect } from \"react\";\n", "").replace("C", "E")}`);
-	expect((await fileViolations(file, before)).map(finding => finding.excerpt)).toEqual(["useEffect(() => { two(); }, [])"]);
+	expect((await addedInFile(effectScanner, file, before)).map(finding => finding.excerpt)).toEqual(["useEffect(() => { two(); }, [])"]);
 });
