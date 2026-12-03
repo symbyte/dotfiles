@@ -6,7 +6,7 @@ local test_calls = { it = true, test = true, fit = true, xit = true, xtest = tru
 
 local callback_types = { arrow_function = true, function_expression = true, ["function"] = true }
 
-local languages = { javascript = true, typescript = true, tsx = true }
+local test_languages = { javascript = true, typescript = true, tsx = true }
 
 -- `it`, `it.only`, `test.concurrent.each(table)` and `it.each`table`` all start at `it`/`test`.
 local function callee_root(node)
@@ -20,8 +20,8 @@ end
 -- title spread over several lines stays visible above the fold.
 local function test_body_ranges(buf)
   local parser = vim.treesitter.get_parser(buf, nil, { error = false })
-  if not parser or not languages[parser:lang()] then
-    return nil
+  if not parser or not test_languages[parser:lang()] then
+    return nil, "Test outline needs a JavaScript or TypeScript buffer"
   end
   local root = parser:parse()[1]:root()
   local query = vim.treesitter.query.parse(parser:lang(), "(call_expression arguments: (arguments) @args) @call")
@@ -49,35 +49,39 @@ local function test_body_ranges(buf)
       end
     end
   end
-  return ranges
+  return ranges, "No tests found"
 end
 
--- Folds every test body in the current window, or restores the previous folds when the
--- outline is already showing for this buffer.
-function M.toggle()
+local outlines = { tests = test_body_ranges }
+
+-- Folds the ranges the named outline collects in the current window, or restores the
+-- previous folds when that outline is already showing for this buffer.
+function M.toggle(name)
   local buf = vim.api.nvim_get_current_buf()
-  local saved = vim.w.test_outline
+  local saved = vim.w.outline_folds
   if saved and saved.buf == buf then
     vim.cmd("normal! zE")
     vim.wo.foldmethod = saved.foldmethod
-    vim.w.test_outline = nil
-    return
+    vim.w.outline_folds = nil
+    if saved.name == name then
+      return
+    end
   end
 
-  local ranges = test_body_ranges(buf)
+  local ranges, message = outlines[name](buf)
   if not ranges then
-    vim.notify("Test outline needs a JavaScript or TypeScript buffer", vim.log.levels.WARN)
+    vim.notify(message, vim.log.levels.WARN)
     return
   end
   if #ranges == 0 then
-    vim.notify("No tests found", vim.log.levels.INFO)
+    vim.notify(message, vim.log.levels.INFO)
     return
   end
 
-  vim.w.test_outline = { buf = buf, foldmethod = vim.wo.foldmethod }
+  vim.w.outline_folds = { buf = buf, name = name, foldmethod = vim.wo.foldmethod }
   vim.wo.foldmethod = "manual"
   vim.cmd("normal! zE")
-  -- A range touching a closed fold grows to cover it, so nested tests fold innermost first.
+  -- A range touching a closed fold grows to cover it, so nested ranges fold innermost first.
   table.sort(ranges, function(a, b)
     return a[2] - a[1] < b[2] - b[1]
   end)
