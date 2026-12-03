@@ -6,10 +6,10 @@ usage() {
 Usage: agent-scorecard score [--project PATH] [--since WHEN] [--until WHEN]
                              [--min-idle HOURS] [--model MODEL] [--max-time DURATION]
 
-Score OMP conversations that have no score yet with the agent-scorecard skill, in a
-headless `omp -p` run that saves no session of its own. Exits 0 only when the run
-reports every selected conversation scored. Scores and the run's output go to
-~/.omp/agent/scorecard.
+Score OMP conversations about Codenta ENG tickets that were never scored or were
+resumed since, with the agent-scorecard skill, in a headless `omp -p` run that
+saves no session of its own. Exits 0 only when the run reports every selected
+conversation scored. Scores and the run's output go to ~/.omp/agent/scorecard.
 
   --project PATH      Only conversations whose working directory is PATH (default: all)
   --since WHEN        Only conversations active since WHEN (e.g. 2026-10-01, 8d)

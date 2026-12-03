@@ -1,11 +1,11 @@
 ---
 name: agent-scorecard
-description: Score past OMP conversations against rubrics (efficiency, code quality, procedure compliance, verbosity) and keep the scores; review the feedback no review has acted on yet and propose changes to the agent configuration. Use when asked to score sessions, run the scorecard, show score trends, or review scorecard feedback.
+description: Score past OMP conversations about Codenta ENG tickets against rubrics (efficiency, code quality, procedure compliance, verbosity) and keep the scores; review the feedback no review has acted on yet and propose changes to the agent configuration. Use when asked to score sessions, run the scorecard, show score trends, or review scorecard feedback.
 ---
 
 # agent-scorecard
 
-Two procedures share one store: **Score** grades sessions and saves one record per session; **Review** turns the findings no review has acted on into proposed configuration changes.
+Two procedures share one store: **Score** grades conversations about Codenta ENG tickets and saves one record per conversation; **Review** turns the findings no review has acted on into proposed configuration changes. Both run only when asked.
 
 Load the helper first, in a Python eval cell:
 
@@ -19,7 +19,7 @@ It defines `candidates`, `transcript`, `failed_steps`, `facts`, `rules_at`, `sav
 
 Inputs: `project` (a session's working directory, or `"*"` for all), `since` and `until` (a time window; either may be omitted), `min_idle_hours` (default 2; 0 when the caller knows the sessions are finished).
 
-1. `todo = await candidates(project=..., since=..., until=..., min_idle_hours=...)`. Nothing to score: say so and stop.
+1. `todo = await candidates(project=..., since=..., until=..., min_idle_hours=...)`: ticket conversations never scored or resumed since their score. The score records are that ledger. Nothing to score: say so and stop.
 2. Read the four rubrics in `scorers/` (`efficiency.md`, `code-quality.md`, `procedure-compliance.md`, `verbosity.md`). Follow them exactly.
 3. For each session, gather:
    - `t = await transcript(id)`; when `t["omitted"]` is large, zoom with `archive.transcript(id, turns=[a, b], budget=...)` before judging a part you cannot see.

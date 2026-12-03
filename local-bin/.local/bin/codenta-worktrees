@@ -14,10 +14,8 @@ legacy WT/<issue-id> worktrees: those are renamed to WT/<issue-id>-<title-slug>
 once nothing uses them (no process inside, no saved Zellij session), carrying
 over their OMP conversations and Neovim session. Branches are never renamed.
 Existing local/remote issue branches are reused; ambiguous matches fail.
-Cleanup keeps worktrees with uncommitted changes or anything using them. Before
-removing a worktree it scores the worktree's OMP conversations with
-agent-scorecard, and keeps the worktree when scoring fails; an exited Zellij
-session named after a removed worktree is deleted with it.
+Cleanup keeps worktrees with uncommitted changes or anything using them; an
+exited Zellij session named after a removed worktree is deleted with it.
 Branches, OMP conversations, and Neovim sessions are never deleted.
 No issue updates, dependency installs, builds, or environment-file copies.
 
@@ -344,17 +342,8 @@ for i in "${!paths[@]}"; do
         continue
     fi
     if $dry_run; then
-        printf 'REMOVE %s%s, after scoring its OMP conversations\n' "$label" "${spare:+ and exited Zellij session $spare}"
-        removed=$((removed + 1))
-        continue
-    fi
-    printf 'SCORE  %s\n' "$label"
-    if ! agent-scorecard score --project "$path" --min-idle 0; then
-        printf 'KEEP   %s (scoring its OMP conversations failed; rerun once that is resolved)\n' "$label"
-        kept=$((kept + 1))
-        continue
-    fi
-    if git worktree remove "$path"; then
+        printf 'REMOVE %s%s\n' "$label" "${spare:+ and exited Zellij session $spare}"
+    elif git worktree remove "$path"; then
         [[ -z "$spare" ]] || zellij delete-session "$spare" >/dev/null
         printf 'REMOVED %s%s\n' "$label" "${spare:+ and exited Zellij session $spare}"
     else

@@ -116,13 +116,11 @@ whose directory or branch names an issue that is not open and assigned to you is
 looked up in Linear, and is removed with `git worktree remove` when that issue's
 state type is completed, canceled, or duplicate. This workspace counts states such
 as `Decided`, `QA in Progress`, and `Deployed to Dev [Eng QA]` as completed. The
-same `KEEP` rules apply, plus uncommitted or untracked changes. Before removing a
-worktree it scores the worktree's OMP conversations with
-[`agent-scorecard`](#agent-scorecard) (several minutes per worktree), and keeps
-the worktree when scoring fails. An exited Zellij session named after the
-worktree (as `dev` creates) is deleted along with it; any other session pointing
-into it keeps the worktree. Branches, OMP conversations, and Neovim sessions are
-kept, so a reopened issue gets its worktree back on the next run.
+same `KEEP` rules apply, plus uncommitted or untracked changes. An exited Zellij
+session named after the worktree (as `dev` creates) is deleted along with it; any
+other session pointing into it keeps the worktree. Branches, OMP conversations,
+and Neovim sessions are kept, so a reopened issue gets its worktree back on the
+next run.
 
 When creation is needed, it fetches `origin` once. New branches start from
 `origin/main`; matching existing branches retain their history. It does not
@@ -154,23 +152,28 @@ Enter, as usual for Zellij.
 ## agent-scorecard
 
 The `agent-scorecard` OMP skill (in the `omp` package) grades past OMP
-conversations on four rubrics adapted from Warp's MIT-licensed
+conversations about Codenta ENG tickets on four rubrics adapted from Warp's
+MIT-licensed
 [Skill Doctor](https://github.com/warpdotdev/common-skills/tree/main/.agents/skills/skill-doctor):
-efficiency, code quality, procedure compliance, and verbosity. Each record also
-carries measurements that need no model: failed tool calls, reply length, and
-requests to shorten replies. Its Review procedure groups the findings no review
-has acted on and proposes changes to the agent configuration.
+efficiency, code quality, procedure compliance, and verbosity. A conversation is
+about a ticket when its working directory, title, or one of your messages names
+one. Each record also carries measurements that need no model: failed tool calls,
+reply length, and requests to shorten replies. Its Review procedure groups the
+findings no review has acted on and proposes changes to the agent configuration.
+
+Scoring runs only on demand:
 
 ```bash
-agent-scorecard score                      # every unscored conversation
+agent-scorecard score                      # every ticket conversation not yet reviewed
 agent-scorecard score --project PATH       # one working directory's conversations
 ```
 
 The command runs the skill in a headless `omp -p` session that is not saved, and
 uses the default model's plan usage. Scores and run logs live in
-`~/.omp/agent/scorecard`, outside this repository,
-because they quote conversations. `codenta-worktrees` runs it for each worktree
-it removes.
+`~/.omp/agent/scorecard`, outside this repository, because they quote
+conversations. The score records double as the review ledger: each holds the
+conversation's last activity when it was scored, so the next run picks up
+conversations never scored and those resumed since.
 
 ## Codenta session picker
 

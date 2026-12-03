@@ -29,6 +29,8 @@ SHORTEN = re.compile(
     r"|plain(er)? language|shorter|wall of text|summari[sz]e (this|that)",
     re.I,
 )
+# A Codenta engineering ticket id; scoring covers only conversations about one.
+TICKET = re.compile(r"\bENG-\d+\b", re.I)
 
 
 def _scores_dir():
@@ -64,23 +66,34 @@ def _session_header(file):
 
 
 async def candidates(project="*", since=None, until=None, min_idle_hours=2, rescore=False):
-    """Top-level sessions not yet scored, newest first.
+    """Ticket conversations not reviewed through their latest turn, newest first.
 
+    Only conversations about a Codenta ENG ticket count: the ticket appears in the
+    working directory, the title, or one of the user's messages. The score records
+    are the review ledger: a record holds the conversation's last activity when it
+    was scored (`ended`), so a conversation resumed afterwards is reviewed again.
     A continued session copies its parent's history, so only the latest session of
-    each continuation chain is scored. Sessions modified within `min_idle_hours`
-    may still be running and are skipped.
+    each continuation chain counts. Sessions modified within `min_idle_hours` may
+    still be running and are skipped.
     """
     rows = await archive.sessions(project=project, since=since, until=until, limit=500, silent=True)
     if len(rows) == 500:
         raise RuntimeError("500 sessions in range, the archive page limit; narrow `since`/`until`")
+    mentions = await archive.grep(TICKET.pattern, sources=["user"], flags="i", project=project,
+                                  since=since, until=until, limit=10000, silent=True)
+    if len(mentions) == 10000:
+        raise RuntimeError("10000 ticket mentions in range, the archive limit; narrow `since`/`until`")
+    mentioned = {mention["session"] for mention in mentions}
     continued = {_session_header(row["file"]).get("continuationOf") for row in rows}
     cutoff = _dt.datetime.now(_dt.timezone.utc) - _dt.timedelta(hours=min_idle_hours)
-    scored = {path.stem for path in _scores_dir().glob("*.json")}
+    reviewed_through = {record["session"]: _dt.datetime.fromisoformat(record["ended"]) for record in records()}
     return [
         {key: row[key] for key in ("id", "file", "project", "title", "created", "modified")}
         for row in rows
         if row["id"] not in continued
-        and (rescore or row["id"] not in scored)
+        and (row["id"] in mentioned or TICKET.search(row["project"] or "") or TICKET.search(row["title"] or ""))
+        and (rescore or row["id"] not in reviewed_through
+             or _dt.datetime.fromisoformat(row["modified"]) > reviewed_through[row["id"]])
         and _dt.datetime.fromisoformat(row["modified"]) < cutoff
     ]
 
