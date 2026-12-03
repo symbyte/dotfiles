@@ -1,0 +1,12 @@
+{
+  "name": "comment-policy",
+  "private": true,
+  "type": "module",
+  "description": "Judges the code comments an omp session adds against the comment rules in ~/.omp/agent/AGENTS.md",
+  "scripts": {
+    "test": "bun test"
+  },
+  "dependencies": {
+    "oxc-parser": "0.161.0"
+  }
+}

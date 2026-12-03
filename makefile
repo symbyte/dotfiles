@@ -24,6 +24,7 @@ deps:
 	bun install --frozen-lockfile --cwd "$(ROOT)/omp/.omp/agent/extensions/delta-diffs"
 	bun install --frozen-lockfile --cwd "$(ROOT)/omp/.omp/agent/extensions/annotate-render"
 	bun install --frozen-lockfile --cwd "$(ROOT)/omp/.omp/agent/react-effect-ban"
+	bun install --frozen-lockfile --cwd "$(ROOT)/omp/.omp/agent/comment-policy"
 	$(MAKE) --file="$(ROOT)/makefile" anti-slop
 
 # The upstream rules are fetched at a pinned commit instead of committed here.
