@@ -17,7 +17,7 @@ const verdictType = "symbyte.comment-policy.verdict";
 type VerdictEntry = { readonly key: string; readonly verdict: Verdict };
 
 const remedy =
-	"Delete each one, or move what it says into the code: a clearer name, a type, an assertion, a test. History and reasons for a change go in the commit message, pull request or ticket, never in a comment. A rewritten comment is judged again. Never modify, disable or work around this check.";
+	"Delete each one, or move what it says into the code: a clearer name, a type, an assertion, a test. Backstory goes in the ticket, pull request or commit message; a one-line ticket reference (`ENG-1234`) may stay in its place as the pointer to it. A rewritten comment is judged again. Never modify, disable or work around this check.";
 
 const selfReview =
 	"The comment reviewer could not be reached, so judge these yourself against the comment rules in ~/.omp/agent/AGENTS.md, delete the ones that fail, and say in your final reply that the reviewer was unavailable.";

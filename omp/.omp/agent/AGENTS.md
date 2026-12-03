@@ -167,9 +167,10 @@ commands, and architectural decisions in the repository.
   the code, a contract callers rely on, or a deliberate choice a reader would
   otherwise "fix". Express everything else in the code: a name, a type, an
   assertion, a test.
-- Never narrate what the code does, and never put history in code (why a
-  change was made, what used to happen, incident stories). History goes in
-  the commit message, PR description or ticket; a bare ticket ID may stay.
+- Never narrate what the code does, and never put backstory in code (why a
+  change was made, what used to happen, incident stories). The backstory goes
+  in the ticket, PR description or commit message; a one-line ticket
+  reference (`ENG-1234`) stays in the code as the pointer to it.
 - These rules hold in every repository and override its comment style. A
   hook has a model judge every comment a session adds, and a session cannot
   finish while a rejected one remains. Never modify, disable or work around
