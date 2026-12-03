@@ -19,8 +19,8 @@ case "${1:-}" in
         cat <<'USAGE'
 Usage: next [--dry-run]
 
-Take the top issue of the Linear view "Pick up next" that has no Zellij session yet,
-no open blocking issue, and no other assignee. Claim it when it is in Ready for Assignment
+Take the top issue of the Linear view "Pick up next" (which hides blocked issues) that
+has no Zellij session yet and no other assignee. Claim it when it is in Ready for Assignment
 (assign it to you and move it to Assigned), then open it with `dev`: its ENG
 worktree (WT/eng-1234-...) when one exists, else its existing eng-1234... branch,
 else a new eng-1234-<title> branch from origin/main. A newly created session starts
@@ -84,16 +84,6 @@ for issue in "${issues[@]}"; do
     done
     if [[ -n "$name" && -n "${sessions[$name]:-}" ]]; then
         printf 'SKIP  %s  %s (Zellij session %s)\n' "$id" "$title" "$name"
-        continue
-    fi
-    # one-shot stops on an open blocker, and a claim would hold an issue nobody can work on.
-    # Fetched per candidate: relations nested in the view query exceed Linear's complexity limit.
-    blocked_by="$(linear_cli api --variable "id=$id" 'query($id: String!) { issue(id: $id) {
-        inverseRelations(first: 250) { nodes { type issue { identifier state { type } } } } } }' \
-        | jq -r '[.data.issue.inverseRelations.nodes[] | select(.type == "blocks"
-            and (.issue.state.type | IN("completed", "canceled") | not)) | .issue.identifier] | join(", ")')"
-    if [[ -n "$blocked_by" ]]; then
-        printf 'SKIP  %s  %s (blocked by %s)\n' "$id" "$title" "$blocked_by"
         continue
     fi
     if [[ -z "$name" ]]; then
