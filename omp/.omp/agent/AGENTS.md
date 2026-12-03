@@ -145,7 +145,12 @@ commands, and architectural decisions in the repository.
 
 - `~/dotfiles` (public on GitHub) is the source of my configuration. Stow links
   much of `~` into it, `~/.omp/agent` and `~/.claude` included, so editing a
-  file there edits the repository; check with `readlink -f`.
+  file there edits the repository. Packages are linked per file
+  (`--no-folding`), so a directory like `~/.config/nvim` resolves to itself
+  while its files point into `~/dotfiles`: run `readlink -f` on the files you
+  edit, or `ls -la` their directory, never on the directory alone.
+- Run git with `--no-pager` (e.g. `git --no-pager diff`): my `core.pager` is
+  delta, and a plain `git diff` from an agent shell hung until its timeout.
 - Commit every change you make there before you finish the task, without being
   asked: atomic commits in the repository's subject style (imperative,
   capitalized, no type prefix) holding only your own changes. Leave changes you
