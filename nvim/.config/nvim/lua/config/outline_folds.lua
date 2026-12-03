@@ -80,11 +80,13 @@ end
 local outlines = { tests = test_body_ranges, functions = function_body_ranges }
 
 -- Folds the ranges the named outline collects in the current window, or restores the
--- previous folds when that outline is already showing for this buffer.
+-- previous folds when that outline is still showing for this buffer.
 function M.toggle(name)
   local buf = vim.api.nvim_get_current_buf()
   local saved = vim.w.outline_folds
-  if saved and saved.buf == buf then
+  -- Anything that resets 'foldmethod' (Octo does on every review file switch) drops the
+  -- outline's manual folds, so the saved state only describes this window while they last.
+  if saved and saved.buf == buf and vim.wo.foldmethod == "manual" then
     vim.cmd("normal! zE")
     vim.wo.foldmethod = saved.foldmethod
     vim.w.outline_folds = nil
