@@ -21,8 +21,8 @@ hideThinkingBlock: true
 task:
   agentModelOverrides:
     task: "@task"
-    scout: "@local"
-    sonic: "@local:low"
+    scout: "@smol"
+    sonic: "@smol:low"
     reviewer: "@slow"
     security-reviewer: "@slow"
   isolation:
