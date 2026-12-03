@@ -1,0 +1,102 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+repo="$HOME/projects/codenta/codenta-web"
+workspace=codenta-ai
+# The personal Linear view "Pick up next" (linear.app/codenta-ai/view/pick-up-next-17b210ea91a3).
+view=17b210ea91a3
+
+fail() {
+    printf 'next: %s\n' "$*" >&2
+    exit 1
+}
+
+dry_run=false
+case "${1:-}" in
+    '') ;;
+    -n|--dry-run) dry_run=true ;;
+    -h|--help)
+        cat <<'USAGE'
+Usage: next [--dry-run]
+
+Take the top issue of the Linear view "Pick up next" that has no Zellij session yet
+and open it with `dev`: its ENG worktree (WT/eng-1234-...) when one exists, else its
+existing eng-1234... branch, else a new eng-1234-<title> branch from origin/main.
+A newly created session starts the one-shot skill on the issue, which claims it.
+Issues whose worktree already has a session are skipped and listed.
+
+  -n, --dry-run  Print the pick and the dev command without running it
+  -h, --help     Show this help
+USAGE
+        exit 0
+        ;;
+    *) printf 'next: unexpected argument: %s (see --help)\n' "$1" >&2; exit 2 ;;
+esac
+(($# <= 1)) || { printf 'next: too many arguments (see --help)\n' >&2; exit 2; }
+
+for tool in git jq linear zellij dev; do
+    command -v "$tool" >/dev/null || fail "required command not found: $tool"
+done
+repo="$(cd "$repo" && pwd -P)"
+
+# Descending priority is Urgent first and No priority last, with ties in the order the
+# view shows them; this only matches the view while it is ordered by priority.
+response="$(LINEAR_IGNORE_ENV_FILE=1 linear --workspace "$workspace" --no-input api \
+    --variable "id=$view" 'query($id: String!) { customView(id: $id) {
+        viewPreferencesValues { viewOrdering }
+        issues(first: 250, sort: [{ priority: { order: Descending } }]) {
+            nodes { identifier title priorityLabel state { name } } } } }')"
+ordering="$(jq -r '.data.customView.viewPreferencesValues.viewOrdering' <<<"$response")"
+[[ "$ordering" == priority ]] || fail "view $view is ordered by $ordering; next assumes priority"
+# Slugs as codenta-worktrees names its worktrees; last, because read collapses empty tab fields.
+mapfile -t issues < <(jq -r '.data.customView.issues.nodes[] | [.identifier, .priorityLabel, .state.name, .title,
+    (.title | ascii_downcase | gsub("[\u0027\u2019]"; "") | gsub("[^a-z0-9]+"; "-") | gsub("^-+|-+$"; ""))]
+    | @tsv' <<<"$response")
+
+declare -A sessions=()
+while IFS= read -r line; do
+    if [[ "$line" == *' [Created '* ]]; then sessions["${line%% \[Created *}"]=1; fi
+done < <(zellij list-sessions --no-formatting 2>/dev/null || true)
+worktrees=()
+mapfile -d '' -t records < <(git -C "$repo" worktree list --porcelain -z)
+for record in "${records[@]}"; do
+    if [[ "$record" == "worktree $repo/"* && -d "${record#worktree }" ]]; then worktrees+=("${record##*/}"); fi
+done
+mapfile -t branches < <(git -C "$repo" for-each-ref --format='%(refname:lstrip=2)' refs/heads/ \
+    && git -C "$repo" for-each-ref --format='%(refname:lstrip=3)' refs/remotes/origin/)
+
+shopt -s nocasematch
+for issue in "${issues[@]}"; do
+    IFS=$'\t' read -r id priority state title slug <<<"$issue"
+    # dev starts the one-shot skill only for names that begin with the ticket id.
+    pattern="^${id}([^[:alnum:]]|$)"
+    name=''
+    for worktree in "${worktrees[@]}"; do
+        if [[ "$worktree" =~ $pattern ]]; then name="$worktree"; break; fi
+    done
+    if [[ -n "$name" && -n "${sessions[$name]:-}" ]]; then
+        printf 'SKIP  %s  %s (Zellij session %s)\n' "$id" "$title" "$name"
+        continue
+    fi
+    if [[ -z "$name" ]]; then
+        matches=()
+        for branch in "${branches[@]}"; do
+            if [[ "$branch" =~ $pattern && " ${matches[*]} " != *" $branch "* ]]; then matches+=("$branch"); fi
+        done
+        ((${#matches[@]} <= 1)) || fail "several branches match $id: ${matches[*]}"
+        if ((${#matches[@]})); then
+            name="${matches[0]}"
+        else
+            # At most 30 characters of whole words keeps Zellij session names readable.
+            while ((${#slug} > 30)) && [[ "$slug" == *-* ]]; do slug="${slug%-*}"; done
+            name="${id,,}${slug:+-${slug:0:30}}"
+        fi
+    fi
+    printf 'NEXT  %s  %s (%s, %s)\n' "$id" "$title" "$priority" "$state"
+    if $dry_run; then
+        printf 'dev %s\n' "$name"
+        exit 0
+    fi
+    exec dev "$name"
+done
+printf 'Nothing to pick up: every issue in Pick up next already has a Zellij session.\n'
