@@ -160,6 +160,24 @@ commands, and architectural decisions in the repository.
 - Never commit secrets: they belong in `~/.env-local` or a path `.gitignore`
   covers. Do not push unless I ask.
 
+## Code comments in Codenta repositories
+
+Codenta's comment policy, proposed in #dev on 2026-12-02
+(https://codenta.slack.com/archives/C09SV9LNJPL/p1796261990946979). Follow it
+now in every Codenta repository; delete this section once the repository
+carries the policy itself. In those repositories the policy overrides this
+file's general comment lines and the repository's existing comment style.
+
+- A comment says what breaks if someone changes the code: an invariant the
+  type system can't express, or a footgun. Encode an invariant in a type before
+  reaching for a comment.
+- No ticket history or backstory in code. A one-line ticket reference
+  (`ENG-1234`) may stay; the story goes in the PR description or the Linear
+  ticket.
+- Comments don't grow: in each package a change touches, pay for a new comment
+  by trimming an existing one, so files get leaner every time they're touched.
+  Move any backstory worth keeping into the PR description as you trim.
+
 
 <!-- BEGIN AWS Agent Toolkit rules -->
 # AWS Guidance
