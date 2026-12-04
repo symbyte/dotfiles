@@ -5,10 +5,11 @@ repo="$HOME/projects/codenta/codenta-web"
 workspace=codenta-ai
 # The personal Linear view "Pick up next" (linear.app/codenta-ai/view/pick-up-next-17b210ea91a3).
 view=17b210ea91a3
-# Tickets we have been told not to work on, whatever their priority, and why. next
+# Tickets we are not working on, whatever their priority, and why. next
 # skips them, and they never count as a way to unblock another ticket.
 declare -A not_ours=(
     [ENG-5897]='we were told not to work it (2026-12-03)'
+    [ENG-5345]='skipped until Geoffrey says whether to cancel it now that Stetson has signed (2026-12-04)'
 )
 
 fail() {
