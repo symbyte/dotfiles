@@ -133,6 +133,11 @@ commands, and architectural decisions in the repository.
   skill names `mcp__linear-server__get_issue`, the agent calls `linear_view`.
 - `linear issue list` and `linear issue query` need `--team ENG`; no default
   team is configured.
+- Every comment you post to Linear or GitHub goes out under my account, so
+  open it with `🤖 Agent comment (Claude), posted from Steven's session;` and
+  end that line with `not reviewed by Steven.` unless I approved the exact
+  text. On a comment that must start with a marker (one-shot's
+  `<!-- one-shot-review -->`), put the header on the line after it.
 
 ## Tours and demos
 
