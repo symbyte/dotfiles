@@ -40,7 +40,7 @@ lsp:
 bash:
   gitGuard: true
 secrets:
-  enabled: true
+  enabled: on
 update:
   auto: true
 browser:
