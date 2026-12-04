@@ -308,6 +308,12 @@ The Windows WezTerm tab bar (at the bottom) also shows WSL memory on the right a
 usage bars with used/total figures: RAM in use (`MemTotal - MemAvailable`) and swap
 in use, read from the distro's `/proc/meminfo` through `\\wsl.localhost` every five
 seconds. The RAM meter turns amber when less than 10% of RAM is available.
+Next to RAM and swap, usage bars show the percentage used in Claude's rolling
+5-hour and 7-day limits and in each 5-hour or 7-day limit Codex reports. Five-hour
+meters also show the time until reset in hours and minutes. The data comes from
+`omp usage` in WSL and refreshes every two minutes; the tab bar updates every
+five seconds. A usage meter turns amber at 90% used or when the provider reports
+a non-OK status for the limit.
 
 ## Deliberately local data
 

@@ -25,44 +25,55 @@ end
 local wsl_distro = 'Ubuntu'
 -- WezTerm runs on Windows, so read the distro's /proc through its 9P share.
 local meminfo_path = '\\\\wsl.localhost\\' .. wsl_distro .. '\\proc\\meminfo'
-local memory_refresh_seconds = 5
+local usage_path = '\\\\wsl.localhost\\' .. wsl_distro .. '\\tmp\\wezterm-omp-usage.json'
+local usage_command = [[
+umask 077
+"$HOME/.local/bin/omp" usage --json > /tmp/wezterm-omp-usage.json.tmp &&
+  mv -fT /tmp/wezterm-omp-usage.json.tmp /tmp/wezterm-omp-usage.json
+]]
+local status_read_seconds = 5
+local usage_fetch_seconds = 120
 -- Below this share of total RAM available, the RAM meter turns amber.
 local low_memory_fraction = 0.10
 local status_fg = '#858485'
 local bar_track = '#3a3d41'
 local bar_cells = 10
+local usage_bar_cells = 4
+local usage_windows = { '5h', '7d' }
 local partial_blocks = { '▏', '▎', '▍', '▌', '▋', '▊', '▉' }
-local memory_status = { read_at = 0, cells = '' }
+local status_cache = { read_at = 0, usage_requested_at = 0, cells = '' }
 
 local function gib(kb)
   return string.format('%.1f', kb / 1048576)
 end
 
--- Eighth-cell blocks give the short bar 80 steps of resolution.
-local function bar(fraction)
-  local eighths = math.max(0, math.min(bar_cells * 8, math.floor(fraction * bar_cells * 8 + 0.5)))
+local function bar(fraction, width)
+  local eighths = math.max(0, math.min(width * 8, math.floor(fraction * width * 8 + 0.5)))
   local full, rest = eighths // 8, eighths % 8
   local partial = rest > 0 and partial_blocks[rest] or ''
-  return string.rep('█', full) .. partial .. string.rep(' ', bar_cells - full - (rest > 0 and 1 or 0))
+  return string.rep('█', full) .. partial .. string.rep(' ', width - full - (rest > 0 and 1 or 0))
 end
 
-local function meter(label, used_kb, total_kb, color)
+local function append_meter(cells, label, fraction, readout, color, width)
+  cells[#cells + 1] = { Foreground = { Color = color } }
+  cells[#cells + 1] = { Text = ' ' .. label .. ' ' }
+  cells[#cells + 1] = { Background = { Color = bar_track } }
+  cells[#cells + 1] = { Text = bar(fraction, width) }
+  cells[#cells + 1] = 'ResetAttributes'
+  cells[#cells + 1] = { Foreground = { Color = color } }
+  cells[#cells + 1] = { Text = ' ' .. readout .. ' ' }
+end
+
+local function append_memory_meter(cells, label, used_kb, total_kb, color)
   local fraction = total_kb > 0 and used_kb / total_kb or 0
-  return {
-    { Foreground = { Color = color } },
-    { Text = ' ' .. label .. ' ' },
-    { Background = { Color = bar_track } },
-    { Text = bar(fraction) },
-    'ResetAttributes',
-    { Foreground = { Color = color } },
-    { Text = string.format(' %s/%sG ', gib(used_kb), gib(total_kb)) },
-  }
+  local readout = string.format('%s/%sG', gib(used_kb), gib(total_kb))
+  append_meter(cells, label, fraction, readout, color, bar_cells)
 end
 
-local function wsl_memory_cells()
+local function append_wsl_memory(cells)
   local file = io.open(meminfo_path, 'r')
   if not file then
-    return ''
+    return
   end
   local meminfo = file:read('a')
   file:close()
@@ -72,14 +83,78 @@ local function wsl_memory_cells()
     kb[key] = tonumber(value)
   end
   if not (kb.MemAvailable and kb.MemTotal and kb.SwapFree and kb.SwapTotal) then
-    return ''
+    return
   end
 
   local ram_color = kb.MemAvailable < kb.MemTotal * low_memory_fraction and bell_bg or status_fg
-  local cells = meter('RAM', kb.MemTotal - kb.MemAvailable, kb.MemTotal, ram_color)
-  local swap = meter('Swap', kb.SwapTotal - kb.SwapFree, kb.SwapTotal, status_fg)
-  table.move(swap, 1, #swap, #cells + 1, cells)
-  return wezterm.format(cells)
+  append_memory_meter(cells, 'RAM', kb.MemTotal - kb.MemAvailable, kb.MemTotal, ram_color)
+  append_memory_meter(cells, 'Swap', kb.SwapTotal - kb.SwapFree, kb.SwapTotal, status_fg)
+end
+
+local function usage_fraction(limit, window_id)
+  if type(limit) ~= 'table' or type(limit.window) ~= 'table' or limit.window.id ~= window_id then
+    return
+  end
+  local scope, amount = limit.scope, limit.amount
+  if type(scope) == 'table' and (scope.model or scope.tier) then
+    return
+  end
+  if type(amount) == 'table' and type(amount.usedFraction) == 'number' then
+    return amount.usedFraction
+  end
+end
+
+local function usage_readout(fraction, window, now)
+  local percent = string.format('%.0f%%', fraction * 100)
+  if window.id ~= '5h' or type(window.resetsAt) ~= 'number' then
+    return percent
+  end
+
+  local minutes = math.max(0, math.floor((window.resetsAt - now * 1000) / 60000))
+  if minutes >= 60 then
+    return string.format('%s ↻%dh%02dm', percent, minutes // 60, minutes % 60)
+  end
+  return string.format('%s ↻%dm', percent, minutes)
+end
+
+local function append_provider_usage(cells, reports, provider, label, now)
+  for _, report in ipairs(reports) do
+    if type(report) == 'table' and report.provider == provider then
+      if type(report.limits) == 'table' then
+        for _, window_id in ipairs(usage_windows) do
+          for _, limit in ipairs(report.limits) do
+            local fraction = usage_fraction(limit, window_id)
+            if fraction then
+              if label then
+                cells[#cells + 1] = { Foreground = { Color = status_fg } }
+                cells[#cells + 1] = { Text = ' ' .. label }
+                label = nil
+              end
+              local color = (fraction >= 0.9 or limit.status ~= 'ok') and bell_bg or status_fg
+              local readout = usage_readout(fraction, limit.window, now)
+              append_meter(cells, window_id, fraction, readout, color, usage_bar_cells)
+            end
+          end
+        end
+      end
+      return
+    end
+  end
+end
+
+local function append_wsl_usage(cells, now)
+  local file = io.open(usage_path, 'r')
+  if not file then
+    return
+  end
+  local json = file:read('a')
+  file:close()
+
+  local ok, usage = pcall(wezterm.json_parse, json)
+  if ok and type(usage) == 'table' and type(usage.reports) == 'table' then
+    append_provider_usage(cells, usage.reports, 'anthropic', 'Claude', now)
+    append_provider_usage(cells, usage.reports, 'openai-codex', 'Codex', now)
+  end
 end
 
 wezterm.on('bell', function(window, pane)
@@ -95,10 +170,18 @@ wezterm.on('update-status', function(window, pane)
 
   -- update-status fires every second per window; /proc reads cross the 9P share.
   local now = os.time()
-  if now - memory_status.read_at >= memory_refresh_seconds then
-    memory_status = { read_at = now, cells = wsl_memory_cells() }
+  if now - status_cache.usage_requested_at >= usage_fetch_seconds then
+    status_cache.usage_requested_at = now
+    wezterm.background_child_process { 'wsl.exe', '-d', wsl_distro, '--', 'sh', '-c', usage_command }
   end
-  window:set_right_status(memory_status.cells)
+  if now - status_cache.read_at >= status_read_seconds then
+    status_cache.read_at = now
+    local cells = {}
+    append_wsl_memory(cells)
+    append_wsl_usage(cells, now)
+    status_cache.cells = wezterm.format(cells)
+  end
+  window:set_right_status(status_cache.cells)
 end)
 
 wezterm.on('format-tab-title', function(tab)
