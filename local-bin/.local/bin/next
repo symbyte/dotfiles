@@ -29,13 +29,15 @@ oldest first within a priority.
 An Urgent or High ticket that is blocked puts its open blockers, of any priority, in
 its place: the first workable one is taken, following blockers of blockers. Workable
 means an ENG ticket in Ready for Assignment, unassigned or yours, or yours in Assigned,
-In Progress or In Review, with no Zellij session yet. Skipped tickets are listed with
-the reason. Tickets in the not_ours list at the top of this script are always skipped.
+In Progress or In Review, with no Zellij session or Herdr workspace yet. Skipped
+tickets are listed with the reason. Tickets in the not_ours list are always skipped.
 
 The ticket is claimed when it is in Ready for Assignment (assigned to you and moved
-to Assigned), then opened with `dev`: its ENG worktree (WT/eng-1234-...) when one
-exists, else its existing eng-1234... branch, else a new eng-1234-<title> branch
-from origin/main. A newly created session starts the one-shot skill on the ticket.
+to Assigned), then opened with `dev --herdr`: its ENG worktree (WT/eng-1234-...)
+when one exists, else its existing eng-1234... branch, else a new
+eng-1234-<title> branch from origin/main. The Herdr workspace is labeled with the
+worktree name, rooted in it, and runs the one-shot skill. The Zellij session is
+still created but does not start one-shot.
 
   -n, --dry-run  Print the pick, the claim, and the dev command without running them
   -h, --help     Show this help
@@ -46,10 +48,13 @@ USAGE
 esac
 (($# <= 1)) || { printf 'next: too many arguments (see --help)\n' >&2; exit 2; }
 
-for tool in git jq linear zellij dev; do
+for tool in git jq linear zellij dev herdr; do
     command -v "$tool" >/dev/null || fail "required command not found: $tool"
 done
 repo="$(cd "$repo" && pwd -P)"
+herdr_labels="$(herdr workspace list | jq -er '.result.workspaces | map([.label] | @tsv) | join("\n")')" \
+    || fail "Herdr is not reachable: could not list workspaces"
+mapfile -t herdr_workspaces <<<"$herdr_labels"
 
 linear_cli() { LINEAR_IGNORE_ENV_FILE=1 linear --workspace "$workspace" --no-input "$@"; }
 
@@ -120,7 +125,7 @@ worktree_of() {
 
 # Sets why to the reason one-shot could not start the ticket now, or to nothing.
 check() {
-    local id="$1" worktree
+    local id="$1" worktree workspace_label pattern="^$1([^[:alnum:]]|$)"
     why=''
     if [[ "${team[$id]}" != ENG ]]; then
         why="team ${team[$id]}"
@@ -131,7 +136,16 @@ check() {
         why="${state[$id]}"
     else
         worktree="$(worktree_of "$id")"
-        if [[ -n "$worktree" && -n "${sessions[$worktree]:-}" ]]; then why="Zellij session $worktree"; fi
+        if [[ -n "$worktree" && -n "${sessions[$worktree]:-}" ]]; then
+            why="Zellij session $worktree"
+        else
+            for workspace_label in "${herdr_workspaces[@]}"; do
+                if [[ "$workspace_label" =~ $pattern ]]; then
+                    why="Herdr workspace $workspace_label"
+                    break
+                fi
+            done
+        fi
     fi
 }
 
@@ -222,9 +236,9 @@ while ((i < ${#queue[@]})); do
         fi
     fi
     if $dry_run; then
-        printf 'dev %s\n' "$name"
+        printf 'dev --herdr %s\n' "$name"
         exit 0
     fi
-    exec dev "$name"
+    exec dev --herdr "$name"
 done
 printf 'Nothing to pick up: no ticket in Pick up next, or blocking one, can be started now.\n'

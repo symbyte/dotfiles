@@ -9,11 +9,12 @@ fail() {
 }
 
 new=''
+use_herdr=false
 case "${1:-}" in
     '') ;;
     -h|--help)
         cat <<'USAGE'
-Usage: dev [NAME]
+Usage: dev [[--herdr] NAME]
 
 Without NAME: pick a codenta-web worktree (WT/, .worktrees/, ...) with fzf and open
 the Zellij session named after its directory. A live or exited session with that
@@ -28,16 +29,26 @@ Fails when a session named NAME or the directory WT/NAME exists without that wor
 
 When the directory name starts with a ticket id (eng-1234-...), a newly created
 session's OMP pane starts the one-shot skill on ENG-1234.
+With --herdr, only when creating a new ticket session, open a Herdr workspace
+named after the worktree and run one-shot there instead of in Zellij.
 Works inside Zellij by switching sessions.
 USAGE
         exit 0
+        ;;
+    --herdr)
+        [[ -n "${2:-}" && "$2" != -* ]] || { printf 'dev: --herdr requires NAME (see --help)\n' >&2; exit 2; }
+        use_herdr=true
+        shift
+        new="$1"
         ;;
     -*) printf 'dev: unexpected option: %s (see --help)\n' "$1" >&2; exit 2 ;;
     *) new="$1" ;;
 esac
 (($# <= 1)) || { printf 'dev: too many arguments (see --help)\n' >&2; exit 2; }
 
-for tool in git zellij fzf; do
+tools=(git zellij fzf)
+if $use_herdr; then tools+=(herdr jq); fi
+for tool in "${tools[@]}"; do
     command -v "$tool" >/dev/null || fail "required command not found: $tool"
 done
 repo="$(cd "$repo" && pwd -P)"
@@ -60,20 +71,32 @@ for record in "${records[@]}"; do
 done
 
 open_session() {
-    local name="$1" dir="$2"
+    local name="$1" dir="$2" ticket='' marker pane
     if [[ -z "${session_state[$name]:-}" ]]; then
         # Background creation keeps one path for inside and outside Zellij. Layout panes
         # inherit this process's cwd; --default-cwd covers panes opened later. Inside Zellij,
         # ZELLIJ_SESSION_NAME makes --layout add tabs to the current session instead of
         # creating this one, so the new server must not see the current session's variables.
         cd "$dir"
-        # dev-omp consumes this marker on its first launch, so only creation starts one-shot.
         if [[ "$name" =~ ^[Ee][Nn][Gg]-([0-9]+) ]]; then
-            mkdir -p "${XDG_RUNTIME_DIR:-/tmp}/dev-one-shot"
-            printf 'ENG-%s' "${BASH_REMATCH[1]}" >"${XDG_RUNTIME_DIR:-/tmp}/dev-one-shot/$name"
+            ticket="ENG-${BASH_REMATCH[1]}"
+            marker="${XDG_RUNTIME_DIR:-/tmp}/dev-one-shot/$name"
+            if $use_herdr; then
+                rm -f -- "$marker"
+            else
+                mkdir -p "${marker%/*}"
+                printf '%s' "$ticket" >"$marker"
+            fi
         fi
         env -u ZELLIJ -u ZELLIJ_SESSION_NAME -u ZELLIJ_PANE_ID \
             zellij --layout dev attach --create-background "$name" options --default-cwd "$dir"
+        if $use_herdr && [[ -n "$ticket" ]]; then
+            pane="$(herdr workspace create --cwd "$dir" --label "$name" --focus |
+                jq -er '.result.root_pane.pane_id')" \
+                || fail "Herdr workspace $name was not created; kept worktree $dir and Zellij session $name"
+            herdr pane run "$pane" "omp '/skill:one-shot $ticket'" >/dev/null \
+                || fail "could not start one-shot; kept Herdr workspace $name, worktree $dir, and Zellij session $name"
+        fi
     fi
 
     if [[ -n "${ZELLIJ:-}" ]]; then
