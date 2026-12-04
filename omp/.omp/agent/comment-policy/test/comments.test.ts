@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { commentScanner, scan } from "../comments.ts";
+import { commentScanner, revises, scan } from "../comments.ts";
 
 const commentsIn = async (name: string, text: string): Promise<string[]> => (await scan([{ name, text }]))[0].map(comment => comment.text);
 
@@ -95,4 +95,15 @@ test("the same words reformatted keep one key, so a reflowed comment is not a ne
 		{ name: "b.ts", text: "/** Keeps the lock held. */" },
 	]);
 	expect(a.key).toBe(b.key);
+});
+
+const commentOf = async (text: string) => (await scan([{ name: "a.ts", text: `// ${text}` }]))[0][0];
+
+test.each([
+	["a reworded closing clause", "Retries twice, then gives up and logs the error.", "Retries twice, then gives up and reports the error.", true],
+	["a typo fixed", "Holds the lcok until the write lands.", "Holds the lock until the write lands.", true],
+	["the words replaced", "Retries twice, then gives up.", "Callers must hold the session lock.", false],
+	["backstory appended to a short comment", "Retries twice.", "Retries twice. We added this after the outage in March, when the vendor API dropped requests for an hour and nobody noticed.", false],
+])("an edit counts as a revision only while it keeps most of the words: %s", async (_case, before, after, expected) => {
+	expect(revises(await commentOf(before), await commentOf(after))).toBe(expected);
 });

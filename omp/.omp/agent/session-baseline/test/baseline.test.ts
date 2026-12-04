@@ -11,6 +11,7 @@ const comments: Scanner<Finding> = {
 			source.text.split("\n").flatMap((line, index) => (line.includes("//") ? [{ kind: "comment", key: line.trim(), line: index + 1, column: 1, excerpt: line.trim() }] : [])),
 		),
 	movable: () => true,
+	revises: (before, after) => before.key.split(" ")[1] === after.key.split(" ")[1],
 };
 
 const dirs: string[] = [];
@@ -143,4 +144,25 @@ test("without an upstream, every commit since the session started is checked", a
 	commit(root, { "a.ts": "one\n" }, "start");
 	const found = await reported(root, () => commit(root, { "a.ts": "one\n// later\n" }, "later"));
 	expect(found).toEqual(["a.ts: // later"]);
+});
+
+describe("an edit of a finding the file had", () => {
+	test("a revision is not reported, while a new finding beside it is", async () => {
+		const root = tempDir();
+		git(root, "init", "-q");
+		commit(root, { "a.ts": "// keeps the lock\none\n" }, "start");
+		const found = await reported(root, () => writeFileSync(join(root, "a.ts"), "// keeps the lock held\none\n// other\n"));
+		expect(found).toEqual(["a.ts: // other"]);
+	});
+
+	test("a revision that lands in another file is reported", async () => {
+		const root = tempDir();
+		git(root, "init", "-q");
+		commit(root, { "a.ts": "// keeps the lock\none\n" }, "start");
+		const found = await reported(root, () => {
+			writeFileSync(join(root, "a.ts"), "one\n");
+			writeFileSync(join(root, "b.ts"), "// keeps the lock held\n");
+		});
+		expect(found).toEqual(["b.ts: // keeps the lock held"]);
+	});
 });

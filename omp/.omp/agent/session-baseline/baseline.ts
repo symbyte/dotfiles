@@ -25,6 +25,7 @@ export type Scanner<F extends Finding> = {
 	readonly scan: (sources: readonly Source[]) => Promise<F[][]>;
 	/** A movable finding that reappears in another file was moved, not added. */
 	readonly movable: (finding: F) => boolean;
+	readonly revises: (before: F, after: F) => boolean;
 };
 
 /** Where a finding is: a path relative to its repository root, or absolute for a file outside any repository. */
@@ -125,9 +126,17 @@ const inFile = (finding: Located<Finding>): string => `${finding.path}\0${findin
 const added = <F extends Finding>(scanner: Scanner<F>, after: readonly Located<F>[], before: readonly Located<F>[]): Located<F>[] => {
 	const movable = (findings: readonly Located<F>[]) => findings.filter(finding => scanner.movable(finding));
 	const fixed = (findings: readonly Located<F>[]) => findings.filter(finding => !scanner.movable(finding));
+	const byKey = (finding: Located<F>): string => finding.key;
 	const unmoved = unaccounted(movable(after), movable(before), inFile);
 	const vacated = unaccounted(movable(before), movable(after), inFile);
-	return [...unaccounted(unmoved, vacated, finding => finding.key), ...unaccounted(fixed(after), fixed(before), inFile)];
+	const unmatched = [...unaccounted(unmoved, vacated, byKey), ...unaccounted(fixed(after), fixed(before), inFile)];
+	const lost = [...unaccounted(vacated, unmoved, byKey), ...unaccounted(fixed(before), fixed(after), inFile)];
+	return unmatched.filter(finding => {
+		const revised = lost.findIndex(old => old.path === finding.path && old.kind === finding.kind && scanner.revises(old, finding));
+		if (revised === -1) return true;
+		lost.splice(revised, 1);
+		return false;
+	});
 };
 
 const located = <F extends Finding>(path: string, findings: readonly F[]): Located<F>[] => findings.map(finding => ({ ...finding, path }));

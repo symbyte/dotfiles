@@ -442,5 +442,24 @@ export const scan = async (sources: readonly Source[]): Promise<Comment[][]> => 
 	});
 };
 
+const wordsOf = (text: string): string[] => text.toLowerCase().match(/[\p{L}\p{N}_]+/gu) ?? [];
+
+const minimumSharedWordShare = 0.5;
+
+export const revises = (before: Comment, after: Comment): boolean => {
+	const beforeWords = wordsOf(before.text);
+	const afterWords = wordsOf(after.text);
+	const unshared = new Map<string, number>();
+	for (const word of beforeWords) unshared.set(word, (unshared.get(word) ?? 0) + 1);
+	let shared = 0;
+	for (const word of afterWords) {
+		const count = unshared.get(word) ?? 0;
+		if (count === 0) continue;
+		unshared.set(word, count - 1);
+		shared += 1;
+	}
+	return shared >= minimumSharedWordShare * Math.max(beforeWords.length, afterWords.length, 1);
+};
+
 /** A comment that moves with its code to another file was moved, not added. */
-export const commentScanner: Scanner<Comment> = { isSource: path => languageOf(path) !== undefined, scan, movable: () => true };
+export const commentScanner: Scanner<Comment> = { isSource: path => languageOf(path) !== undefined, scan, movable: () => true, revises };

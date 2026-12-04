@@ -82,4 +82,4 @@ export const lint = async (sources: readonly Source[]): Promise<Finding[][]> => 
 };
 
 /** Effect code is matched anywhere in a repository, so moving an effect is not adding one. */
-export const effectScanner: Scanner<Finding> = { isSource: path => sourceFile.test(path), scan: lint, movable: finding => finding.kind === "use" };
+export const effectScanner: Scanner<Finding> = { isSource: path => sourceFile.test(path), scan: lint, movable: finding => finding.kind === "use", revises: () => false };
