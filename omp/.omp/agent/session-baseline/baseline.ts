@@ -66,6 +66,28 @@ const changedSince = async (root: string, head: string | undefined): Promise<Map
 	return changed;
 };
 
+const isAncestor = async (root: string, ancestor: string, descendant: string): Promise<boolean> =>
+	(await git(root, ["merge-base", "--is-ancestor", ancestor, descendant])) !== undefined;
+
+type Incoming = { readonly from: string; readonly to: string };
+
+const incomingSince = async (root: string, head: string): Promise<Incoming[]> => {
+	const tips = new Set<string>();
+	for (const ref of ["@{upstream}", "refs/remotes/origin/HEAD"]) {
+		const remote = (await git(root, ["rev-parse", "--verify", "-q", ref]))?.trim();
+		const tip = remote && (await git(root, ["merge-base", "HEAD", remote]))?.trim();
+		if (tip && !(await isAncestor(root, tip, head))) tips.add(tip);
+	}
+	const incoming: Incoming[] = [];
+	for (const to of tips) {
+		const others = [...tips].filter(tip => tip !== to);
+		if ((await Promise.all(others.map(tip => isAncestor(root, to, tip)))).includes(true)) continue;
+		const from = (await git(root, ["merge-base", head, to]))?.trim();
+		if (from) incoming.push({ from, to });
+	}
+	return incoming;
+};
+
 const readIfPresent = async (file: string): Promise<string | undefined> => (existsSync(file) ? readFile(file, "utf8") : undefined);
 
 export const captureRepo = async <F extends Finding>(scanner: Scanner<F>, root: string): Promise<RepoBaseline<F>> => {
@@ -112,20 +134,30 @@ const located = <F extends Finding>(path: string, findings: readonly F[]): Locat
 
 export const addedInRepo = async <F extends Finding>(scanner: Scanner<F>, baseline: RepoBaseline<F>): Promise<Located<F>[]> => {
 	const { root, head } = baseline;
+	const incoming = head === undefined ? [] : await incomingSince(root, head);
+	const ontoIndex = incoming.findIndex(stretch => stretch.from === head);
+	const base = ontoIndex === -1 ? head : incoming[ontoIndex].to;
 	const dirty = new Map(baseline.dirty.map(entry => [entry.path, entry.findings]));
-	const changed = await changedSince(root, head);
+	const changed = await changedSince(root, base);
 	// A file edited before the session and restored since differs from neither HEAD nor itself; compare it anyway.
 	for (const path of dirty.keys()) if (!changed.has(path)) changed.set(path, path);
 
+	type Side = "before" | "after" | { readonly stretch: number; readonly end: "from" | "to" };
+	const toScan: { readonly path: string; readonly side: Side; readonly text: string }[] = [];
+	const show = async (commit: string, at: string, path: string, side: Side): Promise<void> => {
+		const text = await git(root, ["show", `${commit}:${at}`]);
+		if (text !== undefined) toScan.push({ path, side, text });
+	};
 	const before: Located<F>[] = [];
-	const toScan: { readonly path: string; readonly side: "before" | "after"; readonly text: string }[] = [];
-	for (const [path, headPath] of changed) {
+	for (const [path, basePath] of changed) {
 		if (!scanner.isSource(path)) continue;
-		const known = dirty.get(path) ?? (headPath === undefined ? undefined : dirty.get(headPath));
+		const known = dirty.get(path) ?? (basePath === undefined ? undefined : dirty.get(basePath));
 		if (known !== undefined) before.push(...located(path, known));
-		else if (headPath !== undefined && head !== undefined) {
-			const text = await git(root, ["show", `${head}:${headPath}`]);
-			if (text !== undefined) toScan.push({ path, side: "before", text });
+		else if (basePath !== undefined && base !== undefined) await show(base, basePath, path, "before");
+		for (const [stretch, { from, to }] of incoming.entries()) {
+			if (known === undefined && stretch === ontoIndex) continue;
+			await show(from, basePath ?? path, path, { stretch, end: "from" });
+			await show(to, path, path, { stretch, end: "to" });
 		}
 		const text = await readIfPresent(join(root, path));
 		if (text !== undefined) toScan.push({ path, side: "after", text });
@@ -133,7 +165,19 @@ export const addedInRepo = async <F extends Finding>(scanner: Scanner<F>, baseli
 
 	const findings = await scanner.scan(toScan.map(source => ({ name: source.path, text: source.text })));
 	const after: Located<F>[] = [];
-	toScan.forEach((source, index) => (source.side === "before" ? before : after).push(...located(source.path, findings[index])));
+	const ends = new Map<string, { from: Located<F>[]; to: Located<F>[] }>();
+	toScan.forEach(({ path, side }, index) => {
+		const found = located(path, findings[index]);
+		if (side === "before") before.push(...found);
+		else if (side === "after") after.push(...found);
+		else {
+			const key = `${side.stretch}\0${path}`;
+			const pair = ends.get(key) ?? { from: [], to: [] };
+			pair[side.end].push(...found);
+			ends.set(key, pair);
+		}
+	});
+	for (const { from, to } of ends.values()) before.push(...added(scanner, to, from));
 	return added(scanner, after, before);
 };
 
