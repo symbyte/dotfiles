@@ -9,6 +9,7 @@ modelRoles:
   advisor: anthropic/claude-opus-5-5:high
   default: anthropic/claude-opus-5-5:high
   local: ollama/qwen3.5:35b-agent
+  implementer: openai-codex/gpt-6.2-sol:high
 symbolPreset: nerd
 composer:
   shape: band
@@ -51,4 +52,5 @@ retry:
   fallbackOn: usage-limit
   fallbackChains:
     default:
+      - openai-codex/gpt-6.2-sol:high
       - ollama/qwen3.5:35b-agent
