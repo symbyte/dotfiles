@@ -164,6 +164,23 @@ commands, and architectural decisions in the repository.
   @("--profile-directory=`"Profile 3`"", "<url>")'`; never use my personal
   profiles.
 
+## Browser cleanup
+
+- Close every browser tab and window you open as soon as you are done with it,
+  before your final reply. Leaving them for me to close is a defect, not a
+  courtesy. A tour ends, and its window closes, when I say I'm done.
+- Close tabs and managed browsers with `browser.close({ all: true, kill: true })`.
+  Don't pass `persist: true` unless I asked you to leave that page open.
+- If you launched the dedicated omp Chrome and it was not running before, close
+  its windows when you finish; repeat until no `omp-chrome` process remains:
+  `powershell.exe -NoProfile -Command 'Get-CimInstance Win32_Process |
+  Where-Object { $_.Name -eq "chrome.exe" -and $_.CommandLine -like
+  "*omp-chrome*" -and $_.CommandLine -notlike "*--type=*" } | ForEach-Object {
+  (Get-Process -Id $_.ProcessId).CloseMainWindow() }'`. `taskkill` without
+  `/F` leaves the window open.
+- In my normal Chrome (`Profile 3`), close only the tabs you opened; never close
+  the browser itself.
+
 ## Dotfiles
 
 - `~/dotfiles` (public on GitHub) is the source of my configuration. Stow links
