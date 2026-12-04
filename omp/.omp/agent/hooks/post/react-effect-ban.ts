@@ -1,7 +1,7 @@
 import { relative } from "node:path";
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
 import { effectScanner } from "../../react-effect-ban/lint.ts";
-import { trackSession } from "../../session-baseline/tracker.ts";
+import { fileWritingTools, trackSession } from "../../session-baseline/tracker.ts";
 
 // Enforces the React effect ban in ~/.omp/agent/AGENTS.md. After every edit or
 // write the agent hears about effect code it added, and the session cannot
@@ -20,7 +20,7 @@ export default function reactEffectBan(pi: ExtensionAPI): void {
 		});
 
 	pi.on("tool_result", async (event, ctx) => {
-		if (event.isError || (event.toolName !== "edit" && event.toolName !== "write")) return;
+		if (event.isError || !fileWritingTools.has(event.toolName)) return;
 		const found = await violations(ctx.cwd);
 		if (found.length === 0) return;
 		return { additionalContext: `React effects are banned (~/.omp/agent/AGENTS.md), and this session added effect code:\n${found.join("\n")}\n${alternatives}` };

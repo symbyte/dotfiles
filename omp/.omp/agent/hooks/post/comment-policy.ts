@@ -3,7 +3,7 @@ import { relative } from "node:path";
 import { completeSimple } from "@oh-my-pi/pi-ai";
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import type { Located } from "../../session-baseline/baseline.ts";
-import { trackSession } from "../../session-baseline/tracker.ts";
+import { fileWritingTools, trackSession } from "../../session-baseline/tracker.ts";
 import { type Comment, commentScanner } from "../../comment-policy/comments.ts";
 import { type Case, codeAround, judge, type Verdict } from "../../comment-policy/judge.ts";
 
@@ -88,7 +88,7 @@ export default function commentPolicy(pi: ExtensionAPI): void {
 	pi.on("session_switch", (_event, ctx) => restore(ctx.sessionManager.getBranch()));
 
 	pi.on("tool_result", async (event, ctx) => {
-		if (event.isError || (event.toolName !== "edit" && event.toolName !== "write")) return;
+		if (event.isError || !fileWritingTools.has(event.toolName)) return;
 		const { rejected, unjudged } = await review(ctx);
 		const parts = [
 			rejected.length > 0 ? `Comments are a last resort (~/.omp/agent/AGENTS.md), and the comment reviewer rejected comments this session added:\n${describe(ctx.cwd, rejected)}\n${remedy}` : "",

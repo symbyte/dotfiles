@@ -1,8 +1,9 @@
 import { existsSync, statSync } from "node:fs";
+import { appendFile, readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
-import { addedInFile, addedInRepo, captureFile, captureRepo, type Finding, type Located, type RepoBaseline, repoRoot, type Scanner } from "./baseline.ts";
+import { addedInFile, addedInRepo, captureFile, captureRepo, type Finding, type Located, repoRoot, type RepoBaseline, type Scanner } from "./baseline.ts";
 
 // Each repository the session works in is recorded as first found, and so is
 // each file outside a repository, before the session first changes it; the
@@ -13,11 +14,16 @@ type Entry<F extends Finding> =
 	| { readonly kind: "repo"; readonly baseline: RepoBaseline<F> }
 	| { readonly kind: "file"; readonly path: string; readonly findings: readonly F[] };
 
-const internalUrl = /^[a-z][a-z0-9+.-]*:\/\//i;
+export const fileWritingTools: ReadonlySet<string> = new Set(["edit", "write", "ast_edit"]);
 
-const editedPaths = (input: Record<string, unknown>): string[] => {
-	const paths = Array.isArray(input.paths) ? input.paths : [input.path];
-	return paths.filter((path): path is string => typeof path === "string" && !internalUrl.test(path));
+const internalUrl = /^[a-z][a-z0-9+.-]*:\/\//i;
+const sectionHeader = /^\[(.+)#[0-9a-f]{4}\]\s*$/gim;
+
+export const editedPaths = (toolName: string, input: Record<string, unknown>): string[] => {
+	if (!fileWritingTools.has(toolName)) return [];
+	const sections = toolName === "edit" && typeof input.input === "string" ? [...input.input.matchAll(sectionHeader)].map(match => match[1]) : [];
+	const named: unknown[] = Array.isArray(input.paths) ? input.paths : [input.path];
+	return [...new Set([...sections, ...named])].filter((path): path is string => typeof path === "string" && !internalUrl.test(path));
 };
 
 const toAbsolute = (path: string, cwd: string): string => {
@@ -27,63 +33,95 @@ const toAbsolute = (path: string, cwd: string): string => {
 
 const existingAncestor = (path: string): string => (existsSync(path) ? path : existingAncestor(dirname(path)));
 
+const ancestors = (dir: string): string[] => (dirname(dir) === dir ? [dir] : [dir, ...ancestors(dirname(dir))]);
+
+const rootArtifactDir = (sessionFile: string): string =>
+	ancestors(dirname(sessionFile)).findLast(dir => existsSync(`${dir}.jsonl`)) ?? sessionFile.replace(/\.jsonl$/, "");
+
+const keyOf = <F extends Finding>(entry: Entry<F>): string => (entry.kind === "repo" ? entry.baseline.root : entry.path);
+
+type Shared = { readonly role: "main" | "sub"; readonly file: string };
+
 export type SessionFindings<F extends Finding> = {
 	/** Findings the session added, wherever it worked, each with an absolute path. */
 	readonly added: () => Promise<Located<F>[]>;
 };
 
 /** Records baselines for `scanner` as the session goes; `entryType` names its records in the session. */
-export const trackSession = <F extends Finding>(pi: ExtensionAPI, scanner: Scanner<F>, entryType: string): SessionFindings<F> => {
-	let repos = new Map<string, Promise<RepoBaseline<F>>>();
-	let files = new Map<string, Promise<readonly F[]>>();
+export const trackSession = <F extends Finding>(pi: Pick<ExtensionAPI, "on" | "appendEntry">, scanner: Scanner<F>, entryType: string): SessionFindings<F> => {
+	let entries = new Map<string, Promise<Entry<F>>>();
+	let shared: Shared | undefined;
+	let handedOver = new Set<string>();
 
-	const track = async (path: string): Promise<void> => {
-		const nearest = existingAncestor(path);
-		const root = await repoRoot(statSync(nearest).isDirectory() ? nearest : dirname(nearest));
-		if (root !== undefined) {
-			if (repos.has(root)) return;
-			const baseline = captureRepo(scanner, root);
-			repos.set(root, baseline);
-			pi.appendEntry(entryType, { kind: "repo", baseline: await baseline } satisfies Entry<F>);
-			return;
+	const handedOverEntries = async (): Promise<Map<string, Entry<F>>> => {
+		const first = new Map<string, Entry<F>>();
+		if (shared?.role !== "main" || !existsSync(shared.file)) return first;
+		const completeLines = (await readFile(shared.file, "utf8")).split("\n").slice(0, -1);
+		for (const line of completeLines) {
+			const entry: Entry<F> = JSON.parse(line);
+			if (!first.has(keyOf(entry))) first.set(keyOf(entry), entry);
 		}
-		if (!scanner.isSource(path) || files.has(path)) return;
-		const findings = captureFile(scanner, path);
-		files.set(path, findings);
-		pi.appendEntry(entryType, { kind: "file", path, findings: await findings } satisfies Entry<F>);
+		for (const [key, entry] of first) if (entry.kind === "repo" && !existsSync(entry.baseline.root)) first.delete(key);
+		return first;
 	};
 
-	const restore = async (cwd: string, branch: readonly { readonly type: string; readonly customType?: string; readonly data?: unknown }[]): Promise<void> => {
-		repos = new Map();
-		files = new Map();
+	const capture = async (key: string, root: string | undefined, path: string): Promise<Entry<F>> =>
+		(await handedOverEntries()).get(key) ??
+		(root === undefined ? { kind: "file", path, findings: await captureFile(scanner, path) } : { kind: "repo", baseline: await captureRepo(scanner, root) });
+
+	const track = async (path: string): Promise<string | undefined> => {
+		const nearest = existingAncestor(path);
+		const root = await repoRoot(statSync(nearest).isDirectory() ? nearest : dirname(nearest));
+		const key = root ?? (scanner.isSource(path) ? path : undefined);
+		if (key === undefined || entries.has(key)) return key;
+		const entry = capture(key, root, path);
+		entries.set(key, entry);
+		pi.appendEntry(entryType, await entry);
+		return key;
+	};
+
+	const handOver = async (key: string): Promise<void> => {
+		if (shared?.role !== "sub" || handedOver.has(key)) return;
+		handedOver.add(key);
+		await appendFile(shared.file, `${JSON.stringify(await entries.get(key))}\n`);
+	};
+
+	const restore = async (
+		cwd: string,
+		branch: readonly { readonly type: string; readonly customType?: string; readonly data?: unknown }[],
+		role: "main" | "sub",
+		sessionFile: string | undefined,
+	): Promise<void> => {
+		entries = new Map();
+		handedOver = new Set();
+		shared = sessionFile === undefined ? undefined : { role, file: join(rootArtifactDir(sessionFile), `${entryType}.jsonl`) };
 		for (const entry of branch) {
 			if (entry.type !== "custom" || entry.customType !== entryType) continue;
 			// SAFETY: entries of this custom type are written only by `track` above, as `Entry` values.
 			const data = entry.data as Entry<F>;
-			if (data.kind === "repo") repos.set(data.baseline.root, Promise.resolve(data.baseline));
-			else files.set(data.path, Promise.resolve(data.findings));
+			entries.set(keyOf(data), Promise.resolve(data));
 		}
 		await track(cwd);
 	};
 
-	pi.on("session_start", (_event, ctx) => restore(ctx.cwd, ctx.sessionManager.getBranch()));
-	pi.on("session_switch", (_event, ctx) => restore(ctx.cwd, ctx.sessionManager.getBranch()));
+	pi.on("session_start", (_event, ctx) => restore(ctx.cwd, ctx.sessionManager.getBranch(), ctx.agent.kind, ctx.sessionManager.getSessionFile()));
+	pi.on("session_switch", (_event, ctx) => restore(ctx.cwd, ctx.sessionManager.getBranch(), ctx.agent.kind, ctx.sessionManager.getSessionFile()));
 	pi.on("tool_call", async (event, ctx) => {
-		if (event.toolName !== "edit" && event.toolName !== "write") return;
-		await Promise.all(editedPaths(event.input).map(path => track(toAbsolute(path, ctx.cwd))));
+		const keys = await Promise.all(editedPaths(event.toolName, event.input).map(path => track(toAbsolute(path, ctx.cwd))));
+		for (const key of new Set(keys)) if (key !== undefined) await handOver(key);
 	});
+
+	const addedIn = async (entry: Entry<F>): Promise<Located<F>[]> => {
+		if (entry.kind === "file") return addedInFile(scanner, entry.path, entry.findings);
+		const found = await addedInRepo(scanner, entry.baseline);
+		return found.map(finding => ({ ...finding, path: join(entry.baseline.root, finding.path) }));
+	};
 
 	return {
 		added: async () => {
-			const inRepos = await Promise.all(
-				[...repos.values()].map(async pending => {
-					const baseline = await pending;
-					const found = await addedInRepo(scanner, baseline);
-					return found.map(finding => ({ ...finding, path: join(baseline.root, finding.path) }));
-				}),
-			);
-			const inFiles = await Promise.all([...files].map(async ([path, before]) => addedInFile(scanner, path, await before)));
-			return [...inRepos, ...inFiles].flat();
+			const own = await Promise.all(entries.values());
+			const fromSubagents = [...(await handedOverEntries())].flatMap(([key, entry]) => (entries.has(key) ? [] : [entry]));
+			return (await Promise.all([...own, ...fromSubagents].map(addedIn))).flat();
 		},
 	};
 };
