@@ -1,0 +1,90 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+workspace=codenta-ai
+# The personal Linear view "My day".
+today_view=8e2c3e02ba75
+# The personal Linear view "My day (picked)".
+picked_view=4275a8b36f05
+picked_view_id=8834c4f6-aa55-469d-9b35-23cb81309927
+
+fail() {
+    printf 'my-day: %s\n' "$1" >&2
+    exit "${2:-1}"
+}
+
+require_command() {
+    command -v "$1" >/dev/null || fail "required command not found: $1"
+}
+
+linear_cli() { LINEAR_IGNORE_ENV_FILE=1 linear --workspace "$workspace" --no-input "$@"; }
+
+dry_run=false
+case "${1:-}" in
+    -n|--dry-run) dry_run=true; shift ;;
+    -h|--help)
+        (($# == 1)) || fail 'too many arguments (see --help)' 2
+        cat <<'USAGE'
+Usage: my-day [-n|--dry-run] [DAY]
+
+Open the Linear view for issues you commented on, created, or that changed
+status while assigned to you. Other people's status moves on your tickets count.
+DAY defaults to today in America/Chicago and accepts GNU date expressions.
+
+  -n, --dry-run  Print the date, any filter update, and the URL without applying them
+  -h, --help     Show this help
+USAGE
+        exit 0
+        ;;
+esac
+(($# <= 1)) || fail 'too many arguments (see --help)' 2
+
+require_command date
+today="$(TZ=America/Chicago date +%F)"
+picked="$today"
+if (($#)); then
+    picked="$(TZ=America/Chicago date -d "$1" +%F 2>/dev/null)" || fail "invalid date: $1" 2
+fi
+[[ "$picked" > "$today" ]] && fail "date is in the future: $picked" 2
+
+if ! $dry_run; then
+    require_command wslview
+fi
+
+if [[ "$picked" == "$today" ]]; then
+    url="https://linear.app/$workspace/view/$today_view"
+    if $dry_run; then
+        printf '%s\n%s\nUsing the saved today view; no filter update.\n' "$picked" "$url"
+        exit 0
+    fi
+else
+    url="https://linear.app/$workspace/view/$picked_view"
+    require_command jq
+    start="$(TZ=America/Chicago date -d "$picked 00:00" +%FT%T%:z)"
+    end="$(TZ=America/Chicago date -d "$picked tomorrow 00:00" +%FT%T%:z)"
+    filter="$(jq -cn --arg start "$start" --arg end "$end" '
+        {gte: $start, lt: $end} as $bounds | {isMe: {eq: true}} as $me |
+        {or: [
+            {comments: {some: {user: $me, createdAt: $bounds}}},
+            {and: [{creator: $me}, {createdAt: $bounds}]},
+            {and: [{assignee: $me}, {accumulatedStateUpdatedAt: $bounds}]}
+        ]}')"
+    if $dry_run; then
+        printf '%s\n%s\n%s\n' "$picked" "$filter" "$url"
+        exit 0
+    fi
+
+    require_command linear
+    weekday="$(LC_ALL=C TZ=America/Chicago date -d "$picked" +%A)"
+    variables="$(jq -cn --arg id "$picked_view_id" --argjson f "$filter" \
+        --arg d "$picked ($weekday)" '{$id, $f, $d}')"
+    if ! response="$(linear_cli api 'mutation($id: String!, $f: IssueFilter!, $d: String!) {
+        customViewUpdate(id: $id, input: {filterData: $f, description: $d}) { success }
+    }' --variables-json "$variables")" ||
+        ! jq -e '.data.customViewUpdate.success == true' >/dev/null <<<"$response"; then
+        fail "could not update My day (picked)${response:+: $response}"
+    fi
+fi
+
+wslview "$url" >/dev/null
+printf '%s\n%s\n' "$picked" "$url"
