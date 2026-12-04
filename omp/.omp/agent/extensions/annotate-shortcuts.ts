@@ -66,7 +66,7 @@ export default function annotateShortcuts(pi: ExtensionAPI): void {
 		description: "Annotate the latest assistant reply",
 		handler: ctx => openAnnotation(ctx, { kind: "last" }),
 	});
-	pi.registerShortcut("alt+shift+r", {
+	pi.registerShortcut("alt+shift+d", {
 		description: "Annotate the current branch's changes (PR-style)",
 		handler: async ctx => {
 			const review = await resolveBranchReview(pi, ctx.sessionManager.getCwd?.() ?? ctx.cwd);
