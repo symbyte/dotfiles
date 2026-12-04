@@ -1,0 +1,69 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+usage() {
+    cat <<'USAGE'
+Usage: codenta-main-sync [--repo PATH]
+
+Fetch origin/main and fast-forward local main. Skip if main has staged or
+unstaged changes. Fail if local main has commits that origin/main lacks.
+
+  --repo PATH  Use another repository (default: ~/projects/codenta/codenta-web)
+  -h, --help   Show this help
+USAGE
+}
+
+fail() {
+    printf 'Error: %s\n' "$*" >&2
+    exit 1
+}
+
+repo="$HOME/projects/codenta/codenta-web"
+while (($#)); do
+    case "$1" in
+        --repo)
+            (($# >= 2)) && [[ -n "$2" ]] || fail "$1 requires a value"
+            repo="$2"
+            shift 2
+            ;;
+        -h|--help) usage; exit 0 ;;
+        *) fail "Unknown option: $1 (see --help)" ;;
+    esac
+done
+
+fetch_options=(--quiet --no-tags --no-prune --no-recurse-submodules)
+git -C "$repo" fetch "${fetch_options[@]}" origin main
+
+local_main=$(git -C "$repo" rev-parse --verify refs/heads/main)
+remote_main=$(git -C "$repo" rev-parse --verify refs/remotes/origin/main)
+[[ "$local_main" != "$remote_main" ]] || exit 0
+if git -C "$repo" merge-base --is-ancestor "$local_main" "$remote_main"; then
+    :
+else
+    result=$?
+    ((result != 1)) || fail 'Local main has commits that origin/main lacks; cannot fast-forward.'
+    exit "$result"
+fi
+
+shopt -s lastpipe
+git -C "$repo" worktree list --porcelain -z | mapfile -d '' -t records
+main_worktree=''
+for record in "${records[@]}"; do
+    case "$record" in
+        'worktree '*) worktree="${record#worktree }" ;;
+        'branch refs/heads/main')
+            [[ -z "$main_worktree" ]] || fail 'Local main is checked out in multiple worktrees.'
+            main_worktree="$worktree"
+            ;;
+    esac
+done
+
+if [[ -z "$main_worktree" ]]; then
+    git -C "$repo" fetch "${fetch_options[@]}" --no-write-fetch-head . refs/remotes/origin/main:refs/heads/main
+else
+    changes=$(git --no-optional-locks -C "$main_worktree" status --porcelain=v1 --no-branch --untracked-files=no --ignore-submodules=untracked)
+    [[ -z "$changes" ]] || exit 0
+    head=$(git -C "$main_worktree" rev-parse --symbolic-full-name HEAD)
+    [[ "$head" == refs/heads/main ]] || exit 0
+    git -C "$main_worktree" -c submodule.recurse=false merge --ff-only --quiet --no-autostash --no-overwrite-ignore refs/remotes/origin/main
+fi
