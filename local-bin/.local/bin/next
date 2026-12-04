@@ -24,7 +24,8 @@ case "${1:-}" in
         cat <<'USAGE'
 Usage: next [--dry-run]
 
-Start the first workable ticket of the Linear view "Pick up next", in priority order.
+Start the first workable ticket of the Linear view "Pick up next", in priority order,
+oldest first within a priority.
 An Urgent or High ticket that is blocked puts its open blockers, of any priority, in
 its place: the first workable one is taken, following blockers of blockers. Workable
 means an ENG ticket in Ready for Assignment, unassigned or yours, or yours in Assigned,
@@ -52,11 +53,11 @@ repo="$(cd "$repo" && pwd -P)"
 
 linear_cli() { LINEAR_IGNORE_ENV_FILE=1 linear --workspace "$workspace" --no-input "$@"; }
 
-fields='identifier title priority priorityLabel prioritySortOrder state { name type } assignee { name isMe } team { key }'
+fields='identifier title priority priorityLabel createdAt state { name type } assignee { name isMe } team { key }'
 owner='.assignee | if . == null then "-" elif .isMe then "@me" else .name end'
-# Linear's priority ordering: Urgent (1) to Low (4), No priority (0) last, ties by the
-# priority rank shown in its lists.
-order='sort_by((if .priority == 0 then 5 else .priority end), .prioritySortOrder)'
+# Linear uses 1 for Urgent through 4 for Low, and 0 for No priority (sorted last).
+# Its UTC creation timestamps sort oldest first within each priority.
+order='sort_by((if .priority == 0 then 5 else .priority end), .createdAt)'
 # Read collapses empty tab fields, so the owner is never empty and the slug, which can
 # be, comes last. Slugs as codenta-worktrees names its worktrees.
 row="[.identifier, .priority, .priorityLabel, .state.name, .state.type, ($owner), .team.key, .title,
