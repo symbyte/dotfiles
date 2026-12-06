@@ -149,6 +149,10 @@ commands, and architectural decisions in the repository.
   headed managed browser). Walk me through it one step at a time: say what
   we're about to look at and why, do it on screen, explain what changed, and
   pause so I can click around myself before moving on.
+- A verification tour (checking a ticket's QA book) is the exception: drive
+  straight through while I watch, narrating each step, then show me a
+  screenshot for every claim. Stop only for a verdict or a write I haven't
+  approved.
 - Set up whatever the tour needs (local app, seed data) before it starts. If a
   visible window isn't possible, tell me straight away and ask how to proceed
   rather than carrying on headless.
