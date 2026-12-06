@@ -120,8 +120,10 @@ commands, and architectural decisions in the repository.
   skill that didn't load, a command that errored, a check you skipped), one
   line each, so I can fix the cause.
 - When you need a decision from me, open with the question in one sentence,
-  then the options and your recommendation. Define any term or shorthand I
-  haven't used myself.
+  then the options and your recommendation.
+- Define any term or shorthand I haven't used myself where it first appears,
+  in every reply. Labels from a ticket, a skill or the code (a step name like
+  "C7") count.
 
 ## Linear access
 
