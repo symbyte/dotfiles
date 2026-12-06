@@ -169,6 +169,10 @@ commands, and architectural decisions in the repository.
   Files\Google\Chrome\Application\chrome.exe" -ArgumentList
   @("--profile-directory=`"Profile 3`"", "<url>")'`; never use my personal
   profiles.
+- With both Chromes running, each has its own relay and a new tab opens in the
+  one started last. To use a given Chrome, pass its relay URL (the `relay`
+  field of its pages in `browser.targets()`) as `app`, and check the page shows
+  the expected account before acting.
 
 ## Browser cleanup
 
