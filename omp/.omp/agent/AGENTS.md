@@ -105,11 +105,23 @@ commands, and architectural decisions in the repository.
   most 5 bullets. Offer details instead of including them, unless I asked for
   depth (an outline, a report, a document). The budget holds for status
   updates and final summaries too.
-- Name the subject explicitly instead of opening a sentence or line with a
-  pronoun ("it", "this", "that", "they", "these"). Once a sentence names its
-  subject, a pronoun may refer back to it later in that sentence, or in that
-  paragraph if no other noun could be the referent. Don't overcorrect by
-  repeating the same long noun phrase within one line.
+- Write in Simplified Technical English (ASD-STE100). Use these rules from
+  the standard:
+  - Use one word for each concept, and one meaning for each word. Use the
+    simplest common word: "start", not "commence" or "initiate".
+  - Use technical names from the code, the ticket or the domain as they are
+    written.
+  - Do not use an abbreviation or a label that I have not used, for example
+    a step name like "C7". Write the full name the first time.
+  - Do not put more than three nouns together in a noun cluster.
+  - Use the present, past or future tense. Use the active voice. Do not use
+    the "-ing" form of a verb, except in a technical name.
+  - Write one instruction or one idea in each sentence. Do not write more
+    than 20 words in an instruction or 25 words in a description.
+  - Write an instruction as a command. Put a condition before the action:
+    "If the test fails, read the log."
+  - Do not remove articles ("the", "a") to make a sentence shorter.
+  - Use a vertical list for steps and for sets of items.
 - Present claims with the evidence behind them, never as "probably". If you
   can check an assumption yourself (code, logs, docs, a query), check it and
   report the result. Raise an untested assumption only when you need something
@@ -121,9 +133,6 @@ commands, and architectural decisions in the repository.
   line each, so I can fix the cause.
 - When you need a decision from me, open with the question in one sentence,
   then the options and your recommendation.
-- Define any term or shorthand I haven't used myself where it first appears,
-  in every reply. Labels from a ticket, a skill or the code (a step name like
-  "C7") count.
 
 ## Linear access
 
