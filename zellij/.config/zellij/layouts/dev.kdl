@@ -12,7 +12,7 @@ layout {
     tab name="dev" focus=true {
         // Zellij resurrects panes with their running command lines, so a revived
         // session restores the worktree's latest OMP conversation; it starts fresh
-        // when nothing was saved here. dev-omp starts the one-shot skill instead
+        // when nothing was saved here. dev-omp starts the brief skill instead
         // on the first launch in a session `dev` created for a ticket worktree.
         pane name="OMP" command="dev-omp" focus=true
     }

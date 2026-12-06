@@ -2,18 +2,18 @@
 # dev-omp - OMP for the dev Zellij layout, started in the session's worktree.
 #
 # `dev` leaves a one-time marker holding the ticket id when it creates a session for a
-# ticket worktree. The first launch consumes it and starts the one-shot skill on that
+# ticket worktree. The first launch consumes it and starts the brief skill on that
 # ticket. Every other launch (pane re-run, resurrected session) continues the worktree's
 # latest OMP conversation, or starts fresh when nothing was saved here.
 
-marker="${XDG_RUNTIME_DIR:-/tmp}/dev-one-shot/${ZELLIJ_SESSION_NAME:-}"
+marker="${XDG_RUNTIME_DIR:-/tmp}/dev-brief/${ZELLIJ_SESSION_NAME:-}"
 if [[ -n "${ZELLIJ_SESSION_NAME:-}" && -f "$marker" ]]; then
     ticket="$(<"$marker")"
     rm -f -- "$marker"
     # Not exec'd: Zellij saves a pane's foreground command line for resurrection, and an
     # exec'd omp would be saved with this prompt and replay it as a fresh run. As a child
     # in this script's process group, the saved command stays dev-omp.
-    omp "/skill:one-shot $ticket"
+    omp "/skill:brief $ticket"
     exit
 fi
 

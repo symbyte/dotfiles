@@ -27,10 +27,9 @@ a new `dev` session named NAME for it. An existing local branch NAME is checked 
 else origin/NAME is tracked, else NAME branches from a freshly fetched origin/main.
 Fails when a session named NAME or the directory WT/NAME exists without that worktree.
 
-When the directory name starts with a ticket id (eng-1234-...), a newly created
-session's OMP pane starts the one-shot skill on ENG-1234.
-With --herdr, only when creating a new ticket session, open a Herdr workspace
-named after the worktree and run one-shot there instead of in Zellij.
+For a ticket worktree (eng-1234-...), a new Zellij session's OMP pane starts the
+brief skill on ENG-1234 by default. With --herdr, a new ticket session opens a
+Herdr workspace named after the worktree and starts one-shot there instead.
 Works inside Zellij by switching sessions.
 USAGE
         exit 0
@@ -80,7 +79,7 @@ open_session() {
         cd "$dir"
         if [[ "$name" =~ ^[Ee][Nn][Gg]-([0-9]+) ]]; then
             ticket="ENG-${BASH_REMATCH[1]}"
-            marker="${XDG_RUNTIME_DIR:-/tmp}/dev-one-shot/$name"
+            marker="${XDG_RUNTIME_DIR:-/tmp}/dev-brief/$name"
             if $use_herdr; then
                 rm -f -- "$marker"
             else
