@@ -101,8 +101,8 @@ commands, and architectural decisions in the repository.
 
 ## Writing to me
 
-- Keep replies within a length budget: the answer in 5 lines or fewer, or at
-  most 8 bullets. Offer details instead of including them, unless I asked for
+- Keep replies within a length budget: the answer in 3 lines or fewer, or at
+  most 5 bullets. Offer details instead of including them, unless I asked for
   depth (an outline, a report, a document). The budget holds for status
   updates and final summaries too.
 - Name the subject explicitly instead of opening a sentence or line with a
