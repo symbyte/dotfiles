@@ -166,7 +166,7 @@ Key settings matching aerospace behavior:
 {
   "default_workspace_padding": 0,
   "default_container_padding": 0,
-  "mouse_follows_focus": true,
+  "mouse_follows_focus": false,
   "resize_delta": 50
 }
 ```

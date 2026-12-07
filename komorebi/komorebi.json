@@ -8,7 +8,7 @@
   "border": false,
   "border_width": 8,
   "border_offset": -1,
-  "mouse_follows_focus": true,
+  "mouse_follows_focus": false,
   "resize_delta": 50,
   "manage_rules": [
     {
