@@ -4,9 +4,11 @@ import { homedir, tmpdir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
 
-const repo = resolve(homedir(), "projects/codenta/codenta-web");
+const repoGitDir = resolve(homedir(), "projects/codenta/codenta-web/.git");
 const verifyCommand = "pnpm run fix && pnpm run typecheck && pnpm run test";
 const verify = /pnpm\s+(?:run\s+)?fix\b[\s\S]*pnpm\s+(?:run\s+)?typecheck\b[\s\S]*pnpm\s+(?:run\s+)?test\b/;
+const verificationPipe = /^(?:\\[\s\S]|"[^"\\]*(?:\\[\s\S][^"\\]*)*"|'[^']*'|[<>]&|&>>?|[^"'`\\;&|()\n])*(?:\s*\)|;\s*\})*\s*\|(?!\|)/;
+const pipefailSetting = /(?:^|&&|;|\n|\bsh\s*(?:\(\s*["'`]|`))\s*set\s+([-+])[a-z]*o[ \t]+pipefail(?=[ \t]*(?:&&|;|\n|$))/g;
 const push = /\bgit(?:\s+-C\s+("[^"]+"|'[^']+'|\S+))?\s+push\b/;
 const cd = /(?:^|&&|;|\n|\()\s*cd\s+("[^"]+"|'[^']+'|[^\s;&|)]+)/g;
 
@@ -32,8 +34,8 @@ const directoryOf = (script: string, at: number, gitDir: string | undefined, cwd
 
 /** The top level of a codenta-web checkout, or undefined outside one. */
 const checkoutOf = async (dir: string): Promise<string | undefined> => {
-	const top = await git(dir, ["rev-parse", "--show-toplevel"]);
-	return top !== undefined && (top === repo || top.startsWith(`${repo}/`)) ? top : undefined;
+	const [commonDir, top] = (await git(dir, ["rev-parse", "--path-format=absolute", "--git-common-dir", "--show-toplevel"]))?.split("\n", 2) ?? [];
+	return commonDir === repoGitDir ? top : undefined;
 };
 
 type VerifiedContent = { readonly top: string; readonly tree: string; readonly untracked: ReadonlySet<string> };
@@ -66,13 +68,21 @@ const scriptOf = (toolName: string, input: Record<string, unknown>): string | un
 	return typeof script === "string" ? script : undefined;
 };
 
+const pipesWithoutPipefail = (script: string, match: RegExpExecArray): boolean => {
+	if (!verificationPipe.test(script.slice(match.index + match[0].length))) return false;
+	let pipefail = false;
+	for (const setting of script.slice(0, match.index).matchAll(pipefailSetting)) pipefail = setting[1] === "-";
+	return !pipefail;
+};
+
 export default function codentaPushVerify(pi: ExtensionAPI): void {
 	const verified: VerifiedContent[] = [];
 
 	pi.on("tool_result", async (event, ctx) => {
-		const script = event.isError ? undefined : scriptOf(event.toolName, event.input);
+		if (event.isError || event.content.find(part => part.type === "text")?.text.startsWith("[backgrounded as")) return;
+		const script = scriptOf(event.toolName, event.input);
 		const match = script === undefined ? null : verify.exec(script);
-		if (script === undefined || match === null) return;
+		if (script === undefined || match === null || pipesWithoutPipefail(script, match)) return;
 		const top = await checkoutOf(directoryOf(script, match.index, undefined, ctx.cwd));
 		const content = top === undefined ? undefined : await verifiedContentOf(top);
 		if (content !== undefined) verified.push(content);
@@ -91,7 +101,7 @@ export default function codentaPushVerify(pi: ExtensionAPI): void {
 		const head = await git(top, ["rev-parse", "--short", "HEAD"]);
 		return {
 			block: true,
-			reason: `codenta-web requires \`${verifyCommand}\` to pass before every push, and it has not passed in this session on the content of commit ${head}. Run it on this content, then push.`,
+			reason: `codenta-web requires \`${verifyCommand}\` to pass before every push. No passing run in this session covers the content of commit ${head} in ${top}. Only a run that finishes inside its own tool call counts, for example eval \`sh("${verifyCommand}", timeout=2400)\` in that checkout; a backgrounded or piped run does not.`,
 		};
 	});
 }
