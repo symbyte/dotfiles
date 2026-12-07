@@ -4,7 +4,7 @@ condition:
   - '(?:[\w''’,;:()"*`—-]+[ \t]+){25}[\w''’,;:()"*`—-]+'
 scope: text
 agents: [main]
-interruptMode: prose-only
+interruptMode: never
 repeatMode: always
 ---
-This reply has a sentence with more than 25 words. Simplified Technical English (AGENTS.md, Writing to me) allows 20 words in an instruction and 25 words in a description. Write the reply again with one idea in each sentence. This rule does not fire again on the rewrite.
+Your last reply has a sentence with more than 25 words. Do not send it again or reply to this notice. In your next reply, write one idea per sentence. Use at most 20 words per instruction and 25 per description.

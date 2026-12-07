@@ -1,11 +1,11 @@
 ---
-description: Final replies stay within the Writing to me length budget
+description: The answer stays within the Writing to me length budget
 condition:
-  - '(?:\S[^\n]*\n\s*){7}\S'
-  - '[\s\S]{1000}'
+  - '^(?:[ \t\r]*\n)*(?:(?![ \t]*(?:[-*] +)?\*\*(?:Decision|Not done|Unverified|Risks|Failed steps|My choices|Details):\*\*)[ \t]*\S[^\n]*\n(?:[ \t\r]*\n)*){7}(?![ \t]*(?:[-*] +)?\*\*(?:Decision|Not done|Unverified|Risks|Failed steps|My choices|Details):\*\*)[ \t]*\S'
+  - '^(?:(?!(?:\r?\n(?:[ \t\r]*\n)*|(?<![^\n]))[ \t]*(?:[-*] +)?\*\*(?:Decision|Not done|Unverified|Risks|Failed steps|My choices|Details):\*\*)[\s\S]){1000}'
 scope: text
 agents: [main]
-interruptMode: prose-only
+interruptMode: never
 repeatMode: always
 ---
-This reply is over the budget in AGENTS.md, Writing to me: the answer in 3 lines or fewer, or at most 5 bullets. Write it again: drop tables, run logs and recaps, and offer the details instead of including them. Keep every risk, failed step, and unproven claim. Cut evidence and recaps first. Define each label on first use. If the user asked for depth (an outline, a report, a document, a draft to approve word for word), write it in full; this rule does not fire again on the rewrite.
+Your last reply's answer was over the budget in AGENTS.md, Writing to me. Do not send it again or reply to this notice. Keep your next reply's answer within 3 lines or 5 bullets, unless the user asks for depth.

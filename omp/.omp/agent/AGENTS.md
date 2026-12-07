@@ -101,10 +101,21 @@ commands, and architectural decisions in the repository.
 
 ## Writing to me
 
-- Keep replies within a length budget: the answer in 3 lines or fewer, or at
-  most 5 bullets. Offer details instead of including them, unless I asked for
-  depth (an outline, a report, a document). The budget holds for status
-  updates and final summaries too.
+- Give each final reply this shape. Leave out a part that has nothing in it.
+  1. The answer, in 3 lines or fewer, or at most 5 bullets. If you need a
+     decision from me, open with the question.
+  2. These labeled lists, one short line for each item:
+     - **Decision:** each option, and your recommendation.
+     - **Not done:** work that is not done, committed, posted or pushed.
+     - **Unverified:** each claim you did not prove or check.
+     - **Risks:** each risk, and when it applies.
+     - **Failed steps:** each failed step and its workaround.
+     - **My choices:** each choice you made for me without asking.
+  3. An offer of the details you left out, such as evidence, tables and logs.
+  Start each list on a new line with its bold label. Start the offer on a
+  new line with **Details:**. The length budget applies to the answer only,
+  including in status updates. Offer details instead of including them,
+  unless I asked for depth (an outline, a report, a document).
 - Write in Simplified Technical English (ASD-STE100). Use these rules from
   the standard:
   - Use one word for each concept, and one meaning for each word. Use the
@@ -128,9 +139,6 @@ commands, and architectural decisions in the repository.
   from me to test it, and say what you need.
 - Label your own proposals as yours and new. Never write an idea you just had
   as if it were already agreed, in the design, or something I asked for.
-- In your report, name each step that failed and how you worked around it (a
-  skill that didn't load, a command that errored, a check you skipped), one
-  line each, so I can fix the cause.
 - When you need a decision from me, open with the question in one sentence,
   then the options and your recommendation.
 
