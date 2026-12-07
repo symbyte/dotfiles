@@ -144,6 +144,11 @@ commands, and architectural decisions in the repository.
   skill names `mcp__linear-server__get_issue`, the agent calls `linear_view`.
 - `linear issue list` and `linear issue query` need `--team ENG`; no default
   team is configured.
+- Read a ticket's description and comments with `linear issue view <ID>
+  --no-pager`; it prints every comment with its replies. Before you say a
+  question is still open or nothing is new, read all of that output. A
+  `linear api` query with `first:N`, a date filter or a body slice can drop
+  the answer.
 - Every comment you post to Linear or GitHub goes out under my account, so
   open it with `🤖 Agent comment (Claude), posted from Steven's session;` and
   end that line with `not reviewed by Steven.` unless I approved the exact
