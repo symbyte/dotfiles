@@ -58,3 +58,13 @@ Each source line still occupies its own row, so notes, quotes and the prompt `/a
 OMP 19.3 has no extension hook for these rows. The extension wraps the `omp.annotationReview` terminal painter and replaces the review model's `sourceSyntax()` (per-line spans), so it fails to load with an explicit error if OMP renames that painter. Rerun `annotate-render/test/verify.ts` with the command in its header after upgrading OMP.
 
 Verified with OMP **19.3.0** and Delta **0.18.2**: `test/verify.ts` mounts OMP's own overlay through `showTextReviewOverlay`/`showCodeReviewOverlay` and paints it with the installed painters. It checks Markdown rows (headings, setext, emphasis and links across lines, hard breaks, nested and task lists, quotes and alerts, aligned tables, closed and unclosed fences, rules, HTML) and that every source line keeps one row; replies rendered with their source lines intact; non-Markdown files and never-painted (Tern) models keeping OMP's spans; Delta rows aligned to diff rows under repository `line-numbers`/`side-by-side`/color settings; Markdown diffs with a fence opened above the hunk; stale checkouts; a missing `delta`; reinstalling without double wrapping.
+
+## Hide interrupted replies
+
+`~/.omp/agent/extensions/hide-interrupted-replies.ts` hides text from the main agent's replies that TTSR interrupts in the interactive TUI when `ttsr.contextMode` is `discard`. It leaves the rule notice and the rewrite visible. Normal replies, passive rule reminders and replies interrupted with Esc are unchanged.
+
+OMP discovers the extension on launch. `config.yml` sets `extensionRenderers.assistantText: true` to let the renderer run. This setting turns off the smooth-streaming typing reveal for all replies. The extension does not change the session, `/export` or the model context. It does not hide drafts from previous OMP runs.
+
+After an OMP upgrade, recheck the `TTSR matched rule(s):` abort-reason text and the `ttsr.contextMode` setting ID.
+
+Verified with OMP **19.4.8** in a real PTY: a TTSR interrupt removed the visible draft after the retry, while a normal reply, a passive tool reminder and a reply interrupted with Esc kept their text.
