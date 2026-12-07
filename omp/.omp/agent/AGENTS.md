@@ -38,13 +38,13 @@ Read representative code and follow its patterns.
   domain concepts.
 - Do not add custom lint rules or verbose documentation merely to restate
   conventions already demonstrated by the code.
-- Keep commits atomic and normally at or below 500 changed lines (additions plus
-  deletions) for reviewability. Implementation and all tests for that behavior
+- Keep commits atomic. Aim for at most 500 changed lines (additions plus
+  deletions) per commit to make review easier. Implementation and all tests for that behavior
   must land in the same commit, without exceptions. Merely including some tests
   does not satisfy this: do not defer success, authorization, rollback, or other
   coverage to a later commit. Split implementation and its corresponding tests
-  together by coherent behavior. Discuss exceptions to the size target before
-  making a larger commit; never meet it by separating implementation from tests.
+  together by coherent behavior. If a split would make the change harder to
+  review or break atomicity, make a larger commit without asking for approval.
 - Use a rebase-based Git workflow; do not create merge commits. Update feature
   branches by fetching and rebasing onto the upstream base branch, including
   in linked worktrees. Do not invoke update helpers that merge or move to
