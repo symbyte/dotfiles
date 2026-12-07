@@ -111,7 +111,9 @@ browser when the check passes.
 
 ## 5. Deliver
 
-- Run `open <path>` to show the page in the user's default browser.
+- Show the page in the user's Windows default browser. Under WSL, `open`
+  starts a Linux browser that the user does not use. Run:
+  `cd /mnt/c && powershell.exe -NoProfile -Command "Start-Process '$(wslpath -w <path>)'"`
 - Reply in three lines or fewer: the work in one sentence, the path of the
   page, and the decisions that need the user's answer.
 - If the user corrects or asks about the brief, update the same file, check
