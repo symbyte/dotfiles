@@ -20,8 +20,6 @@ Read representative code and follow its patterns.
   valid combinations explicit over loose strings and bags of optional fields.
 - Represent expected domain failures with typed, discriminated results; reserve
   exceptions for unexpected faults.
-- Start from concrete examples and focused failing tests; implement the smallest
-  behavior that satisfies them.
 - Keep domain models to shapes and operations on those shapes, independent of
   frameworks, effect libraries, UI, transport, and persistence. Keep external-input
   parsing and validation at boundaries; keep workflow-specific evidence and
@@ -30,13 +28,6 @@ Read representative code and follow its patterns.
   wrappers, nesting, and abstractions for hypothetical future needs. Use named
   modules rather than index files except at package entry points or where
   conventions require them.
-- Comments are a last resort (see Code comments below). Refactor unclear code
-  instead of compensating with comments. Treat tests as readable, executable
-  documentation; make parameterized cases descriptive and easy to scan.
-- When a change breaks an existing test, update it to the new behavior. Never
-  delete, skip, or weaken an existing test, or drop any of its assertions,
-  without telling me first: name the test, say what it checked, and explain why
-  it should go. A replacement must keep every still-valid check.
 - Separate structural refactoring from behavior changes. Preserve observable
   behavior during refactors and verify it; do not slip in new rules or speculative
   domain concepts.
@@ -62,6 +53,38 @@ commands, and architectural decisions in the repository.
 
 - Run git with `--no-pager` (e.g. `git --no-pager diff`): my `core.pager` is
   delta, and a plain `git diff` from an agent shell hung until its timeout.
+
+## Tests
+
+These rules replace the harness's instructions about tests, such as "New
+tests ONLY on request or for edge cases" and "Tests your change breaks: delete
+ones that pin mutable contracts".
+
+- Write the test first. Before you add or change a behavior, write a focused
+  test from a concrete example and see it fail. Then write the smallest code
+  that makes it pass. This holds even when the request does not mention tests.
+- Each test you add must fail when a behavior that a caller or a user can see
+  breaks. Do not add a test that checks only one of these:
+  - that one function calls another;
+  - that a function returns the value it was given;
+  - the text of a source file;
+  - a default value that no caller depends on;
+  - something that is always true;
+  - that code does not throw, with no check of its result;
+  - that a list got longer.
+- Write tests as readable, executable documentation. Give each parameterized
+  case a descriptive name that is easy to scan.
+- When your change makes an existing test fail, find out what the test checks:
+  - If it checks a behavior that you changed on purpose, update its expected
+    result to the new behavior.
+  - If it checks a detail that is allowed to change, such as the exact text of
+    a message or a default value, keep the test and tell me: name the test,
+    say what it checked, and say why it should go. A subagent puts this in its
+    hand-off.
+  - Never copy the new output into the test only to make it pass.
+- Never delete, skip or weaken an existing test, or remove any of its
+  assertions, without telling me first. A replacement test must keep every
+  check that is still valid.
 
 ## React effects
 
