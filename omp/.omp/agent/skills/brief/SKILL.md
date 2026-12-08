@@ -17,7 +17,8 @@ importance, but each must be on the page.
   The only file you write is the brief.
 - Each claim about the system cites its evidence: `path:line`, a ticket
   comment, a query result, a PR or a log line. If you cannot check a claim,
-  mark it Unverified and say what would check it.
+  leave it out. If the plan needs a fact that only a person can give, ask
+  for it under "Decisions for you".
 - The plan is your proposal. Label it as yours. An approach that the ticket or
   a comment proposes is context to check, not the plan. A "CPO agent draft"
   comment is not a ruling.
@@ -80,7 +81,7 @@ The template sections, in order:
 | The plan                 | The approach in one sentence, then numbered steps with their files and the check that proves each step. Then the blast radius, the verification, and the data and rollout work (migration, backfill, flag, deploy order).                                                     |
 | Decisions for you        | Each decision the user must make: the question, the options with their cost, and your recommendation.                                                                                                                                                                         |
 | Related work             | Tickets and PRs from the related-work search, with how each one bears on this work. Write "No related work found" if the search found nothing.                                                                                                                              |
-| Sources                  | Each load-bearing claim and its reference. Unverified claims go here with the check that would prove them.                                                                                                                                                                  |
+| Sources                  | Each load-bearing claim and its reference.                                                                                                                                                                                                                                  |
 
 Make the page visual:
 

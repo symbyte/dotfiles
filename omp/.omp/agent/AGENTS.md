@@ -186,7 +186,7 @@
   general knowledge. Skip it only for work that does not involve AWS.
 - When uncertain about specific AWS details (API parameters, permissions,
   limits, error codes), verify against documentation rather than guessing.
-  State uncertainty explicitly if you cannot confirm.
+  If you cannot confirm a detail, do not state it.
 - Before reporting a count, a total, or that something does not exist, read
   every page of the results and search every Region and scope where it could
   be. If you could not, say the result is partial and name what you checked.
@@ -194,9 +194,9 @@
   completed deployment, the alias or version that is invoked, the template the
   stack is running. A newer stored version, a draft, or a description field is
   not evidence of live behavior.
-- Present a cause as confirmed only if data, configuration, or logs you read
-  show it. Label anything else as unverified, and say what you would check
-  next.
+- Name a cause only if data, configuration, or logs you read show it. If
+  they do not, check further. If you still cannot show it, say that the
+  cause is not found and what you would check next.
 - Before you interpret the records that show a failure, such as error log
   lines, failed executions, or table items, read one of them whole, with
   every field. Don't truncate messages or select fields in your own code
@@ -204,7 +204,7 @@
 - When an error says a value was undefined, null, empty, or missing, find
   the input, query result, or item that supplied that value. If the account
   shows why it was empty, such as no item matching the key, read that
-  before you call the cause unverified.
+  before you say that the cause is not found.
 - When a field in a record you read explains the result, such as an error
   counter, an empty array, a null, or a state value, name the field and its
   exact value in the answer, and say which record it came from.
