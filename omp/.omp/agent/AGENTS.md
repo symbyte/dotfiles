@@ -49,12 +49,13 @@
 - If work waits on a decision, an approval, a fact or access from me, add
   it to the todo list as a blocker. Do this in the same response that first
   raises it, also when you raise it only in passing.
-- Write the blocker as `Blocker for Steven: <question>. Blocks: <exact text
-  of the blocked task>`. Put it in the phase of the blocked task, before that
-  task. The todo tool starts the first open item and appends only at the end
-  of a phase. So if the blocked task is already in the list, remove it, then
-  append the blocker and the task again in that order. If no todo list
-  exists, make one.
+- Write the blocker as `🔴 Blocker for Steven: <question>. Blocks: <exact
+  text of the blocked task>`. The red circle makes it stand out in the todo
+  list. Put it in the phase of the blocked task, before that task. The todo
+  tool starts the first open item and appends only at the end of a phase.
+  So if the blocked task is already in the list, remove it, then append the
+  blocker and the task again in that order. If no todo list exists, make
+  one.
 - Do not start or finish a blocked task while its blocker is open. Do the
   work that does not wait on it.
 - Mark a blocker done only when I answer it. Remove it only when I say it
