@@ -1,0 +1,6 @@
+{
+  "name": "omp-btw-annotate",
+  "private": true,
+  "type": "module",
+  "omp": { "extensions": ["index.ts"] }
+}
