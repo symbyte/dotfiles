@@ -27,8 +27,27 @@ const keyName = (key, computed) => (!computed && key.type === 'Identifier' ? key
 
 const isReact = (source) => reactModule.test(staticString(source) ?? '');
 
+const identifierName = (node) => (node.type === 'Identifier' ? node.name : undefined);
+
+const isModuleLoader = (callee) => {
+  if (callee.type === 'CallExpression') return identifierName(callee.callee) === 'createRequire';
+  if (callee.type !== 'MemberExpression') return identifierName(callee) === 'require';
+  const object = identifierName(callee.object);
+  const property = keyName(callee.property, callee.computed);
+  return (object === 'vi' && property === 'importActual')
+    || (object === 'jest' && property === 'requireActual')
+    || (object === 'require' && property === 'resolve');
+};
+
 // A hook passed around is reported where it appears; a called hook is reported as the whole call.
 const useSite = (node) => (node.parent?.type === 'CallExpression' && node.parent.callee === node ? node.parent : node);
+
+const isTypeOnlyReference = (node) => {
+  const parent = node.parent;
+  if (parent?.type === 'TSQualifiedName') return isTypeOnlyReference(parent);
+  if (parent?.type === 'ExportSpecifier') return parent.exportKind === 'type' || parent.parent.exportKind === 'type';
+  return parent?.type === 'TSTypeQuery' || parent?.type === 'TSTypeReference';
+};
 
 const noEffectUse = {
   meta: { messages: { use: 'React effect hook `{{name}}` is banned.' } },
@@ -38,10 +57,12 @@ const noEffectUse = {
       ImportSpecifier(node) {
         const name = keyName(node.imported, false);
         const declaration = node.parent;
-        if (!effectHooks.has(name) || staticString(declaration.source) !== 'react') return;
+        if (!effectHooks.has(name)) return;
         if (declaration.importKind === 'type' || node.importKind === 'type') return;
         for (const variable of context.sourceCode.getDeclaredVariables(node)) {
-          for (const reference of variable.references) report(reference.identifier, name);
+          for (const { identifier } of variable.references) {
+            if (!isTypeOnlyReference(identifier)) report(identifier, name);
+          }
         }
       },
       MemberExpression(node) {
@@ -77,7 +98,7 @@ const noModuleLoad = {
         if (isReact(node.source)) report(node);
       },
       CallExpression(node) {
-        if (isReact(node.arguments[0])) report(node);
+        if (isReact(node.arguments[0]) && isModuleLoader(node.callee)) report(node);
       },
     };
   },
