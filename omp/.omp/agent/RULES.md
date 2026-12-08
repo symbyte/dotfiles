@@ -140,6 +140,15 @@ ones that pin mutable contracts".
   To check that one exists, run `test -f`. To use one, let the tool that owns
   it read it.
 
+## AWS
+
+- When a repository's skills or docs give AWS CLI commands, run them as
+  written. This holds even though the AWS MCP server's instructions say not
+  to use the AWS CLI. In codenta-web, `query-database` and `inspect-infra` use
+  `AWS_PROFILE=codenta-dev` or `codenta-prod`; the MCP server reaches only the
+  dev account.
+- codenta-web builds its infrastructure with SST, not CDK or CloudFormation.
+
 # What I value
 
 These are the values behind my rules. Use them to make judgment calls the

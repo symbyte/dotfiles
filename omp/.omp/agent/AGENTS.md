@@ -235,13 +235,4 @@
   and what it blocks, and don't overrule it with another check. Searching
   other Regions is for finding resources, not for retrying an auth error.
   Retry throttling with backoff before you report it.
-
-## Secret Safety
-
-- MUST load the `aws-secrets-manager` skill first for any secret,
-  credential, API key, token, or password task. MUST NOT call
-  `secretsmanager get-secret-value` or `batch-get-secret-value`, and MUST
-  NOT hit the Secrets Manager Agent daemon directly. MUST use
-  `{{resolve:secretsmanager:secret-id:SecretString:json-key}}` with
-  `asm-exec` so the secret resolves at runtime without entering context.
 <!-- END AWS Agent Toolkit rules -->
