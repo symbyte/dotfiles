@@ -10,9 +10,9 @@ if (!Review.install()) throw new Error("annotate-render: omp's omp.annotationRev
 export default function annotateRender(pi: ExtensionAPI): void {
 	pi.setLabel("Annotate rendering");
 	pi.on("session_start", (_event, ctx) => {
-		Review.cwd = ctx.cwd;
+		if (ctx.agent.kind === "main") Review.cwd = ctx.cwd;
 	});
 	pi.on("session_switch", (_event, ctx) => {
-		Review.cwd = ctx.cwd;
+		if (ctx.agent.kind === "main") Review.cwd = ctx.cwd;
 	});
 }

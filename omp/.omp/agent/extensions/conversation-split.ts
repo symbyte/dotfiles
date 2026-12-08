@@ -1,4 +1,4 @@
-import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext, Settings } from "@oh-my-pi/pi-coding-agent";
 import { InteractiveMode } from "@oh-my-pi/pi-coding-agent/modes/interactive-mode";
 import { cfgTuiMouse } from "@oh-my-pi/pi-coding-agent/modes/settings";
 import { type Accessor, type Signal, signal, UiNode } from "@oh-my-pi/pi-tui";
@@ -31,12 +31,14 @@ type Shell = {
 };
 
 type PaneId = "activity" | "conversation";
+type PageMotion = readonly [PaneId, number];
 type Side = "left" | "right";
 
 type Split = {
 	readonly shell: Shell;
 	readonly node: UiNode;
 	readonly open: Signal<boolean>;
+	readonly pageKeys: ReadonlyMap<string, PageMotion>;
 	/** The activity pane's share of the columns beside the divider, once the divider was dragged. */
 	readonly fraction: Signal<number | undefined>;
 	readonly offsets: Signal<Readonly<Record<PaneId, number>>>;
@@ -55,7 +57,13 @@ const WHEEL_ROWS = 3;
 const RESET = "\x1b[0m";
 const NO_OFFSETS = { activity: 0, conversation: 0 } as const;
 /** Assistant parts drawn as the reply itself: its Markdown and the figures and images inside it. */
-const REPLY_ROLES: Readonly<Record<string, true>> = { "omp.embed": true, "omp.figure.svg": true, "omp.figure.code": true };
+const REPLY_ROLES = {
+	"omp.embed": true,
+	"omp.figure.svg": true,
+	"omp.figure.code": true,
+	"omp.figure.chart": true,
+	"omp.figure.chart.pending": true,
+};
 /** Thinking traces (`omp.thinking`, `omp.thinking.live`, `omp.thinking.extension`); hidden ones draw nothing. */
 const THINKING_ROLE = "omp.thinking";
 
@@ -72,7 +80,7 @@ function isConversationPart(child: UiNode): boolean {
 	const role = roleOf(child) ?? "";
 	return (
 		child.kind === "md" ||
-		REPLY_ROLES[role] === true ||
+		Object.hasOwn(REPLY_ROLES, role) ||
 		role.startsWith(THINKING_ROLE) ||
 		(child.kind === "image" && (child.key() ?? "").startsWith("i"))
 	);
@@ -282,12 +290,12 @@ function scroll(split: Split, pane: PaneId, rows: number): void {
 	if (next !== offsets[pane]) split.offsets.set({ ...offsets, [pane]: next });
 }
 
-const PAGE_KEYS: Readonly<Record<string, readonly [PaneId, number]>> = {
-	"alt+pageUp": ["conversation", 1],
-	"alt+pageDown": ["conversation", -1],
-	"alt+shift+pageUp": ["activity", 1],
-	"alt+shift+pageDown": ["activity", -1],
-};
+const PAGE_KEYS = [
+	["ctrl+alt+pageUp", ["conversation", 1]],
+	["ctrl+alt+pageDown", ["conversation", -1]],
+	["alt+shift+pageUp", ["activity", 1]],
+	["alt+shift+pageDown", ["activity", -1]],
+] as const;
 
 /** Wheel over a pane scrolls it; the divider drags. Anything else goes on to omp (clicks reach their targets). */
 function onMouse(split: Split, mouse: MouseEvent): boolean {
@@ -323,7 +331,7 @@ function onInput(split: Split, event: InputEvent): boolean {
 	}
 	if (event.type === "mouse") return onMouse(split, event.mouse);
 	if (event.type !== "key" || event.key.kind === "release") return false;
-	const page = PAGE_KEYS[event.key.id];
+	const page = split.pageKeys.get(event.key.id);
 	if (!page) return false;
 	scroll(split, page[0], page[1] * Math.max(1, shell.size().rows - 4));
 	return true;
@@ -333,7 +341,7 @@ function onInput(split: Split, event: InputEvent): boolean {
  * omp's interactive shell: `ctx.ui.onTerminalInput` registers through
  * `InteractiveMode.interceptInput`, whose receiver holds it.
  */
-function interactiveMode(ctx: ExtensionContext): { shell: Shell; settings: unknown } | undefined {
+function interactiveMode(ctx: ExtensionContext): { shell: Shell; settings: Settings } | undefined {
 	const intercept = InteractiveMode.prototype.interceptInput;
 	let mode: unknown;
 	InteractiveMode.prototype.interceptInput = function (this: unknown, ...args: Parameters<typeof intercept>) {
@@ -346,10 +354,10 @@ function interactiveMode(ctx: ExtensionContext): { shell: Shell; settings: unkno
 		InteractiveMode.prototype.interceptInput = intercept;
 	}
 	// The receiver is the InteractiveMode instance; its type is not part of the extension API.
-	return mode as { shell: Shell; settings: unknown } | undefined;
+	return mode as { shell: Shell; settings: Settings } | undefined;
 }
 
-function install(shell: Shell, settings: unknown): Split {
+function install(shell: Shell, settings: Settings, pageKeys: Split["pageKeys"]): Split {
 	shell[installed]?.uninstall();
 	const node = new UiNode("overlay", { size: "full", role: ROLE }, "conversation-split");
 	const open = signal(false);
@@ -374,6 +382,7 @@ function install(shell: Shell, settings: unknown): Split {
 		shell,
 		node,
 		open,
+		pageKeys,
 		fraction: signal<number | undefined>(undefined),
 		offsets: signal<Readonly<Record<PaneId, number>>>(NO_OFFSETS),
 		limits: { activity: 0, conversation: 0 },
@@ -430,8 +439,17 @@ export default function conversationSplit(pi: ExtensionAPI): void {
 	pi.on("session_start", (_event, ctx) => {
 		if (ctx.mode !== "tui" || !ctx.hasUI || split) return;
 		const mode = interactiveMode(ctx);
-		if (!mode) return;
-		split = install(mode.shell, mode.settings);
+		if (!mode?.shell) {
+			const message = "Conversation split could not find OMP's interactive shell. The regular transcript is still available.";
+			pi.logger.warn(message);
+			ctx.ui.notify(message, "warning");
+			return;
+		}
+		const pageKeys = new Map<string, PageMotion>();
+		for (const [key, motion] of PAGE_KEYS) {
+			if (!pi.getShortcutConflict(key)) pageKeys.set(key, motion);
+		}
+		split = install(mode.shell, mode.settings, pageKeys);
 		openIfRoom();
 	});
 	pi.on("session_switch", event => {

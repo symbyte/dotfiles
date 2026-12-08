@@ -2,6 +2,7 @@ import { readFile, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { resolve } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
+import { unwrapHashlineHeaderPath } from "@oh-my-pi/pi-coding-agent/tools/hashline-header-path";
 import { Delta } from "./delta";
 import { installMarkdownDiffs } from "./markdown";
 import { installToolDiffs, setWritePatch } from "./tools";
@@ -11,7 +12,7 @@ import { installToolDiffs, setWritePatch } from "./tools";
 // Markdown. These adapters wrap terminal painters only; tools, provider messages,
 // Tern's native view and the Git staging viewer stay intact.
 
-type WriteSnapshot = { path: string; inputPath: string; oldText: string | undefined; cwd: string };
+type WriteSnapshot = { path: string; displayPath: string; oldText: string | undefined; cwd: string };
 
 /** Resumed writes: results keep their patch in display metadata. */
 function restoreWrites(ctx: ExtensionContext): void {
@@ -29,7 +30,7 @@ export default function deltaDiffs(pi: ExtensionAPI): void {
 
 	pi.on("session_start", (_event, ctx) => {
 		if (ctx.mode === "tui") {
-			Delta.cwd = ctx.cwd;
+			if (ctx.agent.kind === "main") Delta.cwd = ctx.cwd;
 			const reportMissing = (kind: string, role?: string) => pi.logger.warn("Delta diff painter is not registered", { kind, role });
 			installToolDiffs(reportMissing);
 			installMarkdownDiffs(reportMissing);
@@ -40,8 +41,10 @@ export default function deltaDiffs(pi: ExtensionAPI): void {
 
 	pi.on("tool_call", async (event, ctx) => {
 		if (event.toolName !== "write") return;
-		const { path, content } = event.input;
-		if (typeof path !== "string" || typeof content !== "string" || /^[a-z][a-z\d+.-]*:\/\//i.test(path)) return;
+		const { path: rawPath, content } = event.input;
+		if (typeof rawPath !== "string" || typeof content !== "string") return;
+		const path = unwrapHashlineHeaderPath(rawPath);
+		if (path.includes(":")) return;
 		const absolute = resolve(ctx.cwd, path.startsWith("~/") ? resolve(homedir(), path.slice(2)) : path);
 		let oldText: string | undefined;
 		try {
@@ -50,7 +53,7 @@ export default function deltaDiffs(pi: ExtensionAPI): void {
 		} catch (error) {
 			if ((error as NodeJS.ErrnoException).code !== "ENOENT") return;
 		}
-		writes.set(event.toolCallId, { path: absolute, inputPath: path, oldText, cwd: ctx.cwd });
+		writes.set(event.toolCallId, { path: absolute, displayPath: path, oldText, cwd: ctx.cwd });
 		setWritePatch(event.toolCallId, { patch: Delta.snapshots(oldText, content, path), cwd: ctx.cwd });
 	});
 
@@ -67,7 +70,7 @@ export default function deltaDiffs(pi: ExtensionAPI): void {
 		} catch {
 			return;
 		}
-		const patch = Delta.snapshots(snapshot.oldText, newText, snapshot.inputPath);
+		const patch = Delta.snapshots(snapshot.oldText, newText, snapshot.displayPath);
 		if (!patch) return;
 		setWritePatch(event.toolCallId, { patch, cwd: snapshot.cwd });
 		const details = event.details && typeof event.details === "object" ? event.details : {};
@@ -77,7 +80,7 @@ export default function deltaDiffs(pi: ExtensionAPI): void {
 	pi.registerCommand("delta-refresh", {
 		description: "Re-render chat diffs after changing Git/Delta configuration",
 		handler: async (_args, ctx) => {
-			Delta.cwd = ctx.cwd;
+			if (ctx.agent.kind === "main") Delta.cwd = ctx.cwd;
 			Delta.clear();
 			ctx.ui.notify("Delta diff cache cleared", "info");
 		},

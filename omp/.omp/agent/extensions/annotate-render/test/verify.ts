@@ -14,6 +14,7 @@ import {
 import { parseReviewDiffSnapshot } from "@oh-my-pi/pi-coding-agent/extensibility/custom-commands/bundled/review/diff";
 import { paintNode, staticEnvironment } from "@oh-my-pi/pi-tui/term/paint";
 import { currentTheme } from "@oh-my-pi/pi-tui/theme/runtime";
+import annotateRender from "../index";
 import { Delta } from "../delta";
 import { type Line, Markdown } from "../markdown";
 import { Review } from "../review";
@@ -179,7 +180,18 @@ async function verifyDiffs(): Promise<void> {
 		fenced[13] = "**Tail**";
 		writeFileSync(join(repo, "README.md"), `${fenced.join("\n")}\n`);
 		writeFileSync(join(repo, "app.ts"), "const count = 2;\nconst name = \"x\";\n");
-		Review.cwd = repo;
+		type SessionHandler = (event: Record<string, never>, ctx: { cwd: string; agent: { kind: string } }) => void;
+		const handlers = new Map<string, SessionHandler>();
+		annotateRender({
+			setLabel() {},
+			on: (event: string, handler: SessionHandler) => handlers.set(event, handler),
+		} as never);
+		const main = { cwd: repo, agent: { kind: "main" } };
+		const child = { cwd: join(repo, "other-worktree"), agent: { kind: "sub" } };
+		handlers.get("session_start")!({}, main);
+		handlers.get("session_start")!({}, child);
+		assert.equal(Review.cwd, repo, "starting a subagent leaves annotation rendering in the main checkout");
+		handlers.get("session_switch")!({}, child);
 
 		const rawDiff = git(repo, "diff");
 		const target = { kind: "uncommitted", mode: "Uncommitted changes", rawDiff, snapshot: parseReviewDiffSnapshot(rawDiff), emptyMessage: "" };
@@ -238,6 +250,8 @@ async function verifyDiffs(): Promise<void> {
 			const before = overlay.rows();
 			assert.ok(Review.install());
 			assert.deepEqual(overlay.rows(), before);
+			handlers.get("session_switch")!({}, { ...main, cwd: child.cwd });
+			assert.equal(Review.cwd, child.cwd, "switching the main session updates the annotation checkout");
 		} finally {
 			await overlay.close();
 		}

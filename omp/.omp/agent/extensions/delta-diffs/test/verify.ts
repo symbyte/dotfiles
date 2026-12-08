@@ -68,7 +68,7 @@ export default async function verifyDeltaDiffs(): Promise<void> {
 		on: (name: string, handler: Handler) => handlers.set(name, handler),
 		registerCommand: (name: string, command: { handler: Handler }) => commands.set(name, command),
 	} as never);
-	const session = { mode: "tui", cwd: Delta.cwd, sessionManager: { getBranch: () => [] } };
+	const session = { mode: "tui", cwd: Delta.cwd, agent: { kind: "main" }, sessionManager: { getBranch: () => [] } };
 
 	const oldText = "\tconst count = 1;\n";
 	const newText = "\tconst count = 2;\n";
@@ -196,6 +196,35 @@ export default async function verifyDeltaDiffs(): Promise<void> {
 		await containsDelta(writeNode("write-2"), 120, patch, 116, "write results are drawn by Delta", repo);
 		assert.equal(readFileSync(file, "utf8"), newText);
 
+		const writePreview = (id: string) => writeNode(id, { call: true });
+		const wrapped = "[tabs.ts#AbCd]";
+		const wrappedPreview = writePreview("wrapped");
+		await handlers.get("tool_call")!({ toolName: "write", toolCallId: "wrapped", input: { path: wrapped, content: oldText } }, { cwd: repo });
+		await Delta.render(Delta.snapshots(newText, oldText, "tabs.ts"), 116, repo);
+		await Delta.render(Delta.snapshots(undefined, oldText, wrapped), 116, repo);
+		const wrappedRows = plainOf(paint(wrappedPreview, 120)).join("\n");
+		const previews = new Map([[
+			"hashline wrapper previews the real file's change",
+			wrappedRows.includes("const count = 2") && wrappedRows.includes("const count = 1"),
+		]]);
+		for (const [name, target] of [
+			["archive member", "package.zip:src/app.ts"],
+			["SQLite row", "data.sqlite:users:42"],
+			["hashline-wrapped archive member", "[package.zip:src/app.ts#ABCD]"],
+		]) {
+			const preview = writePreview(name);
+			const native = paint(preview, 120);
+			await handlers.get("tool_call")!({ toolName: "write", toolCallId: name, input: { path: target, content: newText } }, { cwd: repo });
+			await Delta.render(Delta.snapshots(undefined, newText, target), 116, repo);
+			previews.set(`${name} keeps its native write preview`, Bun.deepEquals(paint(preview, 120), native));
+		}
+		assert.deepEqual(Object.fromEntries(previews), {
+			"hashline wrapper previews the real file's change": true,
+			"archive member keeps its native write preview": true,
+			"SQLite row keeps its native write preview": true,
+			"hashline-wrapped archive member keeps its native write preview": true,
+		});
+
 		for (const args of [["init", "--quiet", repo], ["-C", repo, "config", "delta.side-by-side", "false"], ["-C", repo, "config", "delta.true-color", "always"], ["-C", repo, "config", "delta.plus-style", 'syntax "#123456"']]) {
 			assert.equal(spawnSync("git", args).status, 0);
 		}
@@ -203,7 +232,7 @@ export default async function verifyDeltaDiffs(): Promise<void> {
 		const rendered: () => readonly string[] = computed(() => paint(node, 120));
 		assert.ok(!rendered().some(line => line.includes("48;2;18;52;86")));
 		const notes: string[] = [];
-		await commands.get("delta-refresh")!.handler("", { cwd: repo, ui: { notify: (text: string) => notes.push(text) } });
+		await commands.get("delta-refresh")!.handler("", { ...session, cwd: repo, ui: { notify: (text: string) => notes.push(text) } });
 		assert.deepEqual(notes, ["Delta diff cache cleared"]);
 		assert.ok(!rendered().some(line => line.includes("48;2;18;52;86")), "pending refresh keeps native edit rows");
 		await visible(Delta.compact(compactDiff, "tabs.ts"), 118);
@@ -211,6 +240,10 @@ export default async function verifyDeltaDiffs(): Promise<void> {
 		const custom = await visible(patch, 120);
 		assert.ok(custom.some(line => line.includes("48;2;18;52;86")), "repository Delta colors must win");
 		assert.ok(!custom.map(line => Bun.stripANSI(line)).some(line => line.includes("count = 1") && line.includes("count = 2")), "repository layout must win");
+		await handlers.get("session_start")!({}, { ...session, cwd: repo });
+		await handlers.get("session_start")!({}, { ...session, cwd: previousCwd, agent: { kind: "sub" } });
+		const mainColors = await visible(patch, 120);
+		assert.ok(mainColors.some(line => line.includes("48;2;18;52;86")), "a child in another checkout does not change how the main transcript renders");
 		process.env.PATH = repo;
 		assert.deepEqual(paint(fallbackNode, 80), nativeRows, "pending Delta renders keep native Markdown rows");
 		const failingRender = Delta.render(fallbackPatch, 78);

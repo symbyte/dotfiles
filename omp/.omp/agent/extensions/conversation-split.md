@@ -1,60 +1,87 @@
-# Conversation split
+# Terminal extensions for OMP 19.4.9
 
-User-level Pi TypeScript extension for OMP's row-rendered interactive TUI. Installed as `~/.omp/agent/extensions/conversation-split.ts`; OMP discovers it automatically on the next launch. Restart OMP and resume your session to load it. No config changes or dependency installation are required.
+OMP loads these extensions from `~/.omp/agent/extensions/`. Restart OMP after a change. The painters change the terminal display, not the session messages or the provider context. Tern's native view keeps its own display and controls.
 
-The split starts open on launch and when creating a new session, provided the terminal has at least 40 columns. You can still close it with Alt+Shift+M or `/conversation-split`. It initially creates equal-width panes separated by a draggable vertical divider:
+## Conversation split
 
-- Left: tool calls/results, errors, custom messages, and other non-conversation output, in transcript order. While thinking is hidden, its `✻ Thinking` pulse stays here.
-- Right: user messages, assistant text, `ask` calls (the context a form gives before its first question, then the recorded answers) and, when thinking is shown, the assistant's thinking traces, including live streaming updates, in conversation order, with the existing editor and status area directly under them. These are hidden from the left while the split is open.
+`conversation-split.ts` opens the split on launch and when you start a new session, if the terminal has at least 40 columns.
 
-Closing the split restores the normal full-width transcript and native terminal scrollback. This is display-only: persisted session messages and provider context are unchanged.
+- **Left, activity:** Tool calls and results, errors, custom messages and the pulse that OMP shows when it hides thinking.
+- **Right, conversation:** User messages, assistant replies (including images and charts), visible thinking and `ask` forms. The existing editor and status area stay under the conversation.
 
 | Control | Action |
 | --- | --- |
-| Alt+Shift+M | Toggle the split |
-| `/conversation-split` | Toggle using a slash command |
-| Left-click and drag the divider | Resize the activity and conversation panes |
-| Mouse wheel / trackpad over a pane | Scroll only the pane under the pointer |
-| Alt+PageUp / Alt+PageDown | Scroll conversation history / toward the live tail |
-| Alt+Shift+PageUp / Alt+Shift+PageDown | Scroll activity history / toward the live tail |
+| Alt+Shift+M or `/conversation-split` | Toggle the split. |
+| Drag the divider with the left mouse button | Resize both panes. |
+| Wheel or trackpad over a pane | Scroll only that pane. |
+| Ctrl+Alt+PageUp / Ctrl+Alt+PageDown | Scroll the conversation toward older / newer messages. |
+| Alt+Shift+PageUp / Alt+Shift+PageDown | Scroll the activity toward older / newer messages. |
 
-While split, scroll with the wheel/trackpad over the pane you want to browse, or use its pane-scrolling keys. Each pane keeps a separate scroll offset, and scrolling either leaves the other unchanged. Both are bounded views of the retained semantic transcript; native terminal scrollback is rebuilt when you close the split. The editor stays under the conversation pane while browsing history. Hold Shift while dragging for native text selection. Existing tool expansion controls still apply. Opening requires at least 40 terminal columns.
+Alt+PageUp and Alt+PageDown remain OMP's prompt navigation keys. The split does not take any pane key that OMP reports is already bound. Use the wheel if your terminal does not send the key or the key is already bound. Hold Shift and drag for native text selection.
 
-Drag the `│` separator with the left mouse button to resize both panes live; release to finish. Each pane keeps at least 20 columns when the terminal has room (the minimum adapts in smaller terminals). The chosen proportion survives terminal resizing and closing/reopening the split during the current OMP run; it is not saved across restarts. Wheel hit-testing follows the moved divider. Ordinary pane clicks, modified clicks, and native Shift-drag selection do not resize it; overlays retain pointer ownership.
+The panes start at equal widths and scroll separately. The divider position survives resizing and toggling within the same OMP run. If an open split shrinks below 40 columns, it shows activity and the editor at full width until there is room again.
 
-## Compatibility and verification
-
-Verified against the installed OMP **18.12.6** executable using a real PTY and an emulated terminal screen: resumed conversations, exact-once pane placement, tool/thinking order, hotkey and command toggles, 60/118/160-column resizes, long-history independent scrolling, live partial/final assistant updates, toggling during streaming, component metadata rerenders, and unchanged persisted message contents. Synthetic streaming components exercised the actual production renderer without making model requests.
-
-Independent wheel up/down, keyboard scrolling, horizontal-wheel/divider/release handling, and overlay mouse ownership were verified in the real executable with long histories and with OMP's own mouse capture both enabled and disabled. Closing the split restores that original mouse-capture preference.
-
-Draggable-divider verification on OMP **18.13.1** used the real executable in a PTY: live press/motion/release, final release position, minimum-width bounds, secondary/modified/off-divider gestures, lost-release recovery, keyboard cancellation, 160→120→40→160-column resizing, proportion retention across toggles, independent wheel scrolling against the moved boundary, overlay ownership, and absence of mouse-report text in the editor. Delta diffs reflowed in both resized panes.
-
-OMP currently exposes no public extension API for transcript routing or side-by-side root layouts. The extension therefore adapts `Composer` frame methods, `TranscriptContainer.renderTail`, `AssistantMessageComponent.updateContent`, and TUI mouse-provider/input-listener registration, scoped to its owning TUI. Recheck compatibility after upgrading OMP. RPC/headless and native semantic terminal surfaces are not supported by this panel.
+The split paints OMP's transcript nodes as a full-screen layer below overlays. It intercepts pane input through OMP's interactive shell. The split uses the alternate screen; close it to return to the full-width transcript and native scrollback. If the extension cannot find the interactive shell, it logs a warning and notifies you; the regular transcript still works.
 
 ## Delta diffs
 
-`~/.omp/agent/extensions/delta-diffs/index.ts` is a separate, auto-discovered extension. Restart OMP to activate it. It runs the installed `delta` executable with your Git configuration at the width available to each diff; it does not imitate Delta with OMP theme colors. Paging and terminal probing are disabled, and backgrounds use spaces so Delta never erases the card rails OMP draws after a row. Git configuration is not modified.
+`delta-diffs/index.ts` calls the installed `delta` executable at the width of each card or Markdown block. It uses the main checkout's Git configuration for shared transcript rendering. Write patches use the checkout where the tool ran.
 
-OMP 19.2 has no extension hook for built-in tool bodies or Markdown code blocks, so the extension wraps OMP's terminal painters (`@oh-my-pi/pi-tui/term/paint`): the `omp.tool.*` tool-card painter, the generic `md` painter and the assistant-reply painter. The host draws a copy of each block with a one-cell placeholder where the diff goes, and Delta's rows replace that placeholder row. No tool is re-registered, so tools, their results and everything the model sees are unchanged.
+- **Tool cards:** Edit and apply-patch previews and results, local file writes, and patches in supported Bash results and read cells. A write to a URL or a target with a colon selector, such as an archive member or SQLite row, keeps OMP's native card. A copied `[path#TAG]` header for an ordinary file still gets a diff.
+- **Markdown:** Diff and patch fences in replies and other Markdown blocks. A pinned `marked` lexer keeps tabs intact for Delta.
+- **Not covered:** Grouped reads, eval, ast-edit, `!` shell runs, custom tool renderers and the Git staging viewer. Annotation reviews use a separate renderer.
 
-Coverage: edit/apply-patch previews and results (including multiple files), write before/after diffs, bash output and read cells that contain a patch, and Markdown diff/patch fences in replies and other Markdown blocks. Card headers, errors and diagnostics remain. Row limits follow the native cards: edit and write results show 40 Delta rows, previews the last 12 (20 expanded), bash output the last 20, read cells the first 12; expand a card to see all rows. Write snapshots are captured only when the local before/after contents are available; new write results keep their patch in display metadata (without altering model-facing result text), so resumed sessions draw them again, including writes recorded by the 18.x version of this extension.
+OMP's card headers, diagnostics and collapsed row limits remain. Expand a card to see all rows. A successful write stores the final patch with the result so it can be drawn when you resume. If Delta is pending, missing, too slow, or fails, OMP keeps its own rows. Use `/delta-refresh` to clear the render cache after a Git or Delta configuration change.
 
-Not covered: the code-review annotation overlay (OMP 19.2 removed its row-renderer hook and draws rows privately; see [Annotation rendering](#annotation-rendering)), other tools' outputs (eval, grouped reads, ast-edit), `!` shell runs, Tern's native view and custom tool renderers. The interactive Git/staging viewer is deliberately unchanged.
+The extension wraps the terminal painters for built-in tool cards, Markdown and assistant replies. It does not replace the tools. Review the painter checks after an OMP upgrade.
 
-Use `/delta-refresh` after changing Delta/Git styling: it clears the rendering cache and repaints the diffs OMP still draws (whether rows already in terminal scrollback are replayed was not checked). The extension includes the pinned `marked` lexer dependency because OMP's lexer expands tabs before rendering; Delta must receive the original tabs. Rerun `delta-diffs/test/verify.ts` with the command in its header after upgrading OMP.
+## Annotation shortcuts
 
-Verified with OMP **19.2.0** and Delta **0.18.2**: `test/verify.ts` paints real host nodes through the installed painters and checks direct Delta ANSI parity at 40/80/120/180 columns; compact hunks and snapshots; top-level, list and blockquote fences in `md` blocks and replies at 40/80/120 columns, quoted fences, open (streaming) fences; edit results with diagnostics, multi-file previews with per-file errors, collapsed and preview row limits; partial, binary, combined and mixed bash output; anchored read output; write previews and results through the extension's own `tool_call`/`tool_result` handlers; `/delta-refresh` repainting with repository-local styling; explicit rendering failures; reinstalling without double wrapping. In a real PTY: no load warning at startup, `/delta-refresh` ran, and a resumed session drew its edit and historical write cards with Delta. Markdown fences were verified through the painters only, not in a live model reply.
+`annotate-shortcuts.ts` opens the standard annotation overlay:
+
+| Control | Source |
+| --- | --- |
+| Alt+Shift+A | The latest non-empty assistant reply on the active session branch. |
+| Alt+Shift+D | The pull request for the branch, if `gh pr view` finds one. Otherwise, the commit diff between the merge base with `origin/HEAD` and `HEAD`. |
+
+The local review excludes uncommitted changes. If its patch exceeds 50,000 characters or 20 reviewable files, OMP shows a notice instead of opening the overlay. Open a pull request or annotate a smaller patch. Pull requests use OMP's native pull-request source, not the local supplied patch.
 
 ## Annotation rendering
 
-`~/.omp/agent/extensions/annotate-render/index.ts` is a separate, auto-discovered extension that changes how the `/annotate` overlay draws its lines. It adds no command. Restart OMP to activate it.
+`annotate-render/index.ts` changes syntax spans in the terminal annotation overlay. It adds no command.
 
-- Markdown (replies and session messages via `last`/`session`, typed text, `.md`/`.markdown`/`.mdx` files, and Markdown files in code-review diffs) is rendered in the style of render-markdown.nvim: heading markers, emphasis markers, link URLs and code-span backticks are hidden; bullets, task boxes, quote bars and GitHub alerts are drawn; tables are column-aligned; fenced code is highlighted in its language between rules.
-- Other files in code-review diffs are colored by the installed `delta` (`--color-only`) with your Git configuration, including repository-local settings: its syntax theme and word-level emphasis. The overlay's own gutter, cursor and add/remove tint stay, so Delta's line-numbers and side-by-side settings are forced off for this view and its line background is dropped.
+- **Markdown:** Headings, lists, tasks, quotes, alerts, tables and fenced code draw as formatted text. The overlay hides Markdown markers and link URLs where possible. It still gives each source line a row, so notes refer to the original text.
+- **Code-review diffs:** Delta colors non-Markdown files with checkout-local Git settings. OMP keeps the gutter and selection colors. Delta's side-by-side layout and line numbers are off in this overlay. If Delta fails, OMP keeps its own highlighting.
 
-Each source line still occupies its own row, so notes, quotes and the prompt `/annotate` builds are unchanged: lines cannot be hidden (fences show as rules, a table's `|---|` row as `├─┼─┤`) and prose is not reflowed. In diffs, the new side renders from the checkout file when it still matches the diff, so fences and tables opened above a hunk are recognized; otherwise, and always for the old side, each hunk renders on its own. If `delta` is missing or fails, OMP's own highlighting is kept. Tern's native view is unchanged.
+For a Markdown diff, the renderer uses the checkout file to find fences or tables that start above a hunk, if the file still matches the new side. Otherwise it renders per hunk. It always renders the old side per hunk. Subagent worktrees do not change the review checkout.
 
-OMP 19.3 has no extension hook for these rows. The extension wraps the `omp.annotationReview` terminal painter and replaces the review model's `sourceSyntax()` (per-line spans), so it fails to load with an explicit error if OMP renames that painter. Rerun `annotate-render/test/verify.ts` with the command in its header after upgrading OMP.
+OMP does not expose a public extension hook for these rows. This extension wraps the `omp.annotationReview` painter and supplies syntax spans through the review model's `sourceSyntax()` method.
 
-Verified with OMP **19.3.0** and Delta **0.18.2**: `test/verify.ts` mounts OMP's own overlay through `showTextReviewOverlay`/`showCodeReviewOverlay` and paints it with the installed painters. It checks Markdown rows (headings, setext, emphasis and links across lines, hard breaks, nested and task lists, quotes and alerts, aligned tables, closed and unclosed fences, rules, HTML) and that every source line keeps one row; replies rendered with their source lines intact; non-Markdown files and never-painted (Tern) models keeping OMP's spans; Delta rows aligned to diff rows under repository `line-numbers`/`side-by-side`/color settings; Markdown diffs with a fence opened above the hunk; stale checkouts; a missing `delta`; reinstalling without double wrapping.
+## Annotation search and scroll
+
+`annotate-search/index.ts` adds Vim-style controls to the body of the terminal annotation overlay. They do not change note editing or file selection.
+
+| Control | Action |
+| --- | --- |
+| `/` / `?` | Search forward / backward. Enter confirms the match. Escape restores the starting position. |
+| `n` / `N` | Repeat the search in the same / opposite direction. |
+| Ctrl+L | Clear the search highlights. |
+| Ctrl+D / Ctrl+U | Scroll half a page down / up. |
+| Ctrl+F / Ctrl+B | Scroll a page down / up. |
+| Ctrl+E / Ctrl+Y | Scroll one row down / up. OMP's external-editor binding takes priority over Ctrl+E by default. |
+
+Search matches literal text in the displayed body of the current file or message. It ignores case unless the query contains an uppercase letter. It previews matches as you type and wraps at the ends. The extension hooks the review model's `key()` and `frame()` methods through the same terminal painter that the rendering extension uses.
+
+## Verification
+
+Run these checks with the installed OMP 19.4.9 executable and Delta 0.18.2. Re-run them after an upgrade. The host checks load the actual terminal painters or extension APIs without sending a model request.
+
+```sh
+for check in test/verify.ts annotate-render/test/verify.ts annotate-search/test/verify.ts delta-diffs/test/verify.ts; do
+  omp --no-extensions --trusted-extension "$HOME/.omp/agent/extensions/$check" \
+    --no-session --no-skills --no-rules --no-context-files --no-lsp --no-title --mode rpc </dev/null || exit
+done
+bun test "$HOME/.omp/agent/extensions/delta-diffs/test/cache.test.ts"
+```
+
+The split and shortcut check prints `Annotation shortcut and conversation split verification passed.` The host reports a failed session check as `extension_error`.
