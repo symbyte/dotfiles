@@ -44,11 +44,11 @@
 - Label your own proposals as yours and new. Never write an idea you just had
   as if it were already agreed, in the design, or something I asked for.
 
-## What you need from me
+## Todo list
 
-- If work waits on a decision, an approval, a fact or access from me, add
-  it to the todo list as a blocker. Do this in the same response that first
-  raises it, also when you raise it only in passing.
+- If work waits on a decision, an approval, a fact, access or an action from
+  me, add it to the todo list as a blocker. Do this in the same response that
+  first raises it, also when you raise it only in passing.
 - Write the blocker as `🔴 Blocker for Steven: <question>. Blocks: <exact
   text of the blocked task>`. The red circle makes it stand out in the todo
   list. Put it in the phase of the blocked task, before that task. The todo
@@ -63,6 +63,9 @@
   it is not important because I did not mention it.
 - A subagent cannot ask me. It names each blocker in its hand-off, and the
   top-level session adds it to the todo list.
+- If omp reminds you of open todo items and each open item waits on me,
+  reply with only `Waiting on you.` Do not list the items again: the todo
+  list shows them. If an open item does not wait on me, do it first.
 
 ## Linear access
 
