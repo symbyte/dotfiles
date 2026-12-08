@@ -213,6 +213,13 @@ commands, and architectural decisions in the repository.
 - In my normal Chrome (`Profile 3`), close only the tabs you opened; never close
   the browser itself.
 
+## Credentials
+
+- Never read a credential file, not even through a filter like `grep -v`:
+  `~/.config/*/credentials*`, `~/.aws/credentials`, `~/.env-local`, `.env*`.
+  To check that one exists, run `test -f`. To use one, let the tool that owns
+  it read it.
+
 ## Dotfiles
 
 - `~/dotfiles` (public on GitHub) is the source of my configuration. Stow links
