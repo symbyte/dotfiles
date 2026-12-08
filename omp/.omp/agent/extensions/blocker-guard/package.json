@@ -1,0 +1,6 @@
+{
+  "name": "omp-blocker-guard",
+  "private": true,
+  "type": "module",
+  "omp": { "extensions": ["index.ts"] }
+}

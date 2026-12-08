@@ -56,6 +56,7 @@ retry:
       - ollama/qwen3.5:35b-agent
 todo:
   reminders: false
+  backend: blocker-guard
 skills:
   manualSkills:
     - aws-sdk-swift-usage
