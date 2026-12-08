@@ -54,3 +54,5 @@ retry:
     default:
       - openai-codex/gpt-6.2-sol:high
       - ollama/qwen3.5:35b-agent
+todo:
+  reminders: false

@@ -83,9 +83,6 @@
   it is not important because I did not mention it.
 - A subagent cannot ask me. It names each blocker in its hand-off, and the
   top-level session adds it to the todo list.
-- If omp reminds you of open todo items and each open item waits on me,
-  reply with only `Blocked by TODO list.` Do not list the items again: the
-  todo list shows them. If an open item does not wait on me, do it first.
 
 ## Linear access
 
