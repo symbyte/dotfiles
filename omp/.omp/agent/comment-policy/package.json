@@ -2,7 +2,7 @@
   "name": "comment-policy",
   "private": true,
   "type": "module",
-  "description": "Judges the code comments an omp session adds against the comment rules in ~/.omp/agent/AGENTS.md",
+  "description": "Finds code comments added during an omp session",
   "scripts": {
     "test": "bun test"
   },

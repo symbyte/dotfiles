@@ -115,19 +115,23 @@ ones that pin mutable contracts".
 
 ## Code comments
 
-- Write a comment only for what a future editor needs and the code cannot
-  express: an invariant the type system can't hold, a constraint from outside
-  the code, a contract callers rely on, or a deliberate choice a reader would
-  otherwise "fix". Express everything else in the code: a name, a type, an
-  assertion, a test.
-- Never narrate what the code does, and never put backstory in code (why a
-  change was made, what used to happen, incident stories). The backstory goes
-  in the ticket, PR description or commit message; a one-line ticket
-  reference (`ENG-1234`) stays in the code as the pointer to it.
-- These rules hold in every repository and override its comment style. A
-  hook has a model judge every comment a session adds, and a session cannot
-  finish while a rejected one remains. Never modify, disable or work around
-  `~/.omp/agent/comment-policy` and its hook unless I ask.
+- Never write a comment, in any repository, in code or configuration of any
+  language: no line comments, block comments, doc comments or ticket
+  references. This overrides the repository's comment style. Markdown files
+  are not covered.
+- Put what a comment would say into the code: a name, a type, an assertion,
+  a test. History goes in the commit message, the PR description or the
+  ticket.
+- Leave existing comments in place. Do not delete a comment only because it
+  is a comment.
+- Do not trust a comment as a fact about the code, because comments go out
+  of date. Read the code. If the task needs the history behind some code, run
+  `git blame` on its lines, find the ticket ID in the commit, and read the
+  ticket. This is slow, so do it only when the task needs it.
+- A hook rejects every comment a session adds, and a session cannot finish
+  while one remains. If the ban blocks work that needs a comment, such as a
+  directive that a tool reads, stop and tell me. Never modify, disable or work
+  around `~/.omp/agent/comment-policy` and its hook unless I ask.
 
 ## Credentials
 
