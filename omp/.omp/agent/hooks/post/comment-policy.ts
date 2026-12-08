@@ -7,7 +7,7 @@ import { fileWritingTools, trackSession } from "../../session-baseline/tracker.t
 import { type Comment, commentScanner } from "../../comment-policy/comments.ts";
 import { type Case, codeAround, judge, type Verdict } from "../../comment-policy/judge.ts";
 
-// Enforces the comment rules in ~/.omp/agent/AGENTS.md. A model judges every
+// Enforces the comment rules in ~/.omp/agent/RULES.md. A model judges every
 // comment the session adds, in any repository or file; after every edit or
 // write the agent hears which were rejected, and the session cannot finish
 // while one remains. Deleting a comment always clears it.
@@ -20,7 +20,7 @@ const remedy =
 	"Delete each one, or move what it says into the code: a clearer name, a type, an assertion, a test. Backstory goes in the ticket, pull request or commit message; a one-line ticket reference (`ENG-1234`) may stay in its place as the pointer to it. A rewritten comment is judged again. Never modify, disable or work around this check.";
 
 const selfReview =
-	"The comment reviewer could not be reached, so judge these yourself against the comment rules in ~/.omp/agent/AGENTS.md, delete the ones that fail, and say in your final reply that the reviewer was unavailable.";
+	"The comment reviewer could not be reached, so judge these yourself against the comment rules in ~/.omp/agent/RULES.md, delete the ones that fail, and say in your final reply that the reviewer was unavailable.";
 
 export default function commentPolicy(pi: ExtensionAPI): void {
 	const session = trackSession(pi, commentScanner, "symbyte.comment-policy.baseline");
@@ -91,7 +91,7 @@ export default function commentPolicy(pi: ExtensionAPI): void {
 		if (event.isError || !fileWritingTools.has(event.toolName)) return;
 		const { rejected, unjudged } = await review(ctx);
 		const parts = [
-			rejected.length > 0 ? `Comments are a last resort (~/.omp/agent/AGENTS.md), and the comment reviewer rejected comments this session added:\n${describe(ctx.cwd, rejected)}\n${remedy}` : "",
+			rejected.length > 0 ? `Comments are a last resort (~/.omp/agent/RULES.md), and the comment reviewer rejected comments this session added:\n${describe(ctx.cwd, rejected)}\n${remedy}` : "",
 			unjudged.length > 0 ? `These added comments are not judged yet:\n${describe(ctx.cwd, unjudged)}\n${selfReview}` : "",
 		].filter(part => part !== "");
 		if (parts.length === 0) return;
@@ -104,7 +104,7 @@ export default function commentPolicy(pi: ExtensionAPI): void {
 		for (const comment of unexcused) excused.add(comment.key);
 		if (rejected.length === 0 && unexcused.length === 0) return;
 		const parts = [
-			rejected.length > 0 ? `You cannot finish while comments this session added are rejected (~/.omp/agent/AGENTS.md):\n${describe(ctx.cwd, rejected)}\n${remedy}` : "",
+			rejected.length > 0 ? `You cannot finish while comments this session added are rejected (~/.omp/agent/RULES.md):\n${describe(ctx.cwd, rejected)}\n${remedy}` : "",
 			unexcused.length > 0 ? `These added comments could not be judged:\n${describe(ctx.cwd, unexcused)}\n${selfReview}` : "",
 		].filter(part => part !== "");
 		return { decision: "block", reason: parts.join("\n\n") };

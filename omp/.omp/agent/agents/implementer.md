@@ -22,7 +22,7 @@ Read the spec's Read-first list and the code you will change before your first e
 - Change only files in Scope. When the work needs a file outside it, stop and ask instead of editing it.
 - When you hit a decision the spec does not cover, ask the main session by writing to its `agent://` address, and keep doing the work that does not depend on the answer. If no answer comes, take the safe default that keeps the existing interface, and list the question under Open.
 - Make small changes and run the scoped checks as you go. Never weaken, skip or delete a test to make it pass.
-- Follow the repository's AGENTS.md / CLAUDE.md rules and the user's rules in ~/.omp/agent/AGENTS.md. The comment and React-effect checks report after each edit: fix every finding they raise before you hand off.
+- Follow the repository's AGENTS.md / CLAUDE.md rules and the standing rules in your prompt (from ~/.omp/agent/RULES.md). The comment and React-effect checks report after each edit: fix every finding they raise before you hand off.
 - Do not commit, push, or write to Linear, GitHub or Slack.
 
 # Before you hand off

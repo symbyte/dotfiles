@@ -3,7 +3,7 @@ import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
 import { effectScanner } from "../../react-effect-ban/lint.ts";
 import { fileWritingTools, trackSession } from "../../session-baseline/tracker.ts";
 
-// Enforces the React effect ban in ~/.omp/agent/AGENTS.md. After every edit or
+// Enforces the React effect ban in ~/.omp/agent/RULES.md. After every edit or
 // write the agent hears about effect code it added, and the session cannot
 // finish while any remains, whichever tool wrote it.
 
@@ -23,7 +23,7 @@ export default function reactEffectBan(pi: ExtensionAPI): void {
 		if (event.isError || !fileWritingTools.has(event.toolName)) return;
 		const found = await violations(ctx.cwd);
 		if (found.length === 0) return;
-		return { additionalContext: `React effects are banned (~/.omp/agent/AGENTS.md), and this session added effect code:\n${found.join("\n")}\n${alternatives}` };
+		return { additionalContext: `React effects are banned (~/.omp/agent/RULES.md), and this session added effect code:\n${found.join("\n")}\n${alternatives}` };
 	});
 
 	pi.on("session_stop", async (_event, ctx) => {
@@ -31,7 +31,7 @@ export default function reactEffectBan(pi: ExtensionAPI): void {
 		if (found.length === 0) return;
 		return {
 			decision: "block",
-			reason: `You cannot finish while this session's code contains React effects it added (~/.omp/agent/AGENTS.md):\n${found.join("\n")}\n${alternatives}`,
+			reason: `You cannot finish while this session's code contains React effects it added (~/.omp/agent/RULES.md):\n${found.join("\n")}\n${alternatives}`,
 		};
 	});
 }

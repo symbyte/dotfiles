@@ -1,5 +1,5 @@
 // Flags every way code can reach one of React's effect hooks, so the ban in
-// ~/.omp/agent/AGENTS.md has no syntactic way around it.
+// ~/.omp/agent/RULES.md has no syntactic way around it.
 //
 // no-effect-use reports code that calls or passes an effect hook; a call is
 // reported whole, callback included, so the caller can tell an existing effect

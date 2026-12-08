@@ -19,6 +19,7 @@ SKILL_DIR = pathlib.Path.home() / ".omp/agent/skills/agent-scorecard"
 STORE = pathlib.Path.home() / ".omp/agent/scorecard"
 DOTFILES = pathlib.Path.home() / "dotfiles"
 AGENTS_MD = "omp/.omp/agent/AGENTS.md"
+RULES_MD = "omp/.omp/agent/RULES.md"
 SCORERS = ("efficiency", "code_quality", "procedure_compliance", "verbosity")
 NO_EVIDENCE = "insufficient_evidence"
 FAIL_BELOW = 0.5
@@ -200,9 +201,9 @@ async def failed_steps(session_id, turns=None, limit=60):
 
 
 def rules_at(when):
-    """The dotfiles commit of the global AGENTS.md in effect at `when` (ISO time)."""
+    """The dotfiles commit of the global AGENTS.md and RULES.md in effect at `when` (ISO time)."""
     sha = subprocess.run(
-        ["git", "-C", str(DOTFILES), "rev-list", "-1", f"--before={when}", "HEAD", "--", AGENTS_MD],
+        ["git", "-C", str(DOTFILES), "rev-list", "-1", f"--before={when}", "HEAD", "--", AGENTS_MD, RULES_MD],
         capture_output=True, text=True, check=True,
     ).stdout.strip()
     return sha or None

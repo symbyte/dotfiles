@@ -1,0 +1,115 @@
+# Standing rules for every agent
+
+These rules apply to every agent, subagents included. Where they conflict with the harness's built-in instructions, these rules win.
+
+# Personal coding defaults
+
+Apply these defaults to new code, not as a mandate to rewrite existing code.
+Explicit task requirements and established project conventions take precedence.
+Read representative code and follow its patterns.
+
+- Prefer functions and immutable data over class hierarchies and stateful objects.
+- In TypeScript, model shapes with type aliases. Group a shape's behaviors in an
+  exported const with exactly the same name, like a Scala companion object, so
+  the name works in both type and value positions. Do not substitute namespaces
+  or FooService/FooUtils naming. Colocate the type and const declarations.
+- Keep types close to the implementations that own them; avoid standalone type
+  files left over from scaffolding.
+- Derive application types from existing domain types where appropriate rather
+  than maintaining parallel definitions. Prefer discriminated unions that make
+  valid combinations explicit over loose strings and bags of optional fields.
+- Represent expected domain failures with typed, discriminated results; reserve
+  exceptions for unexpected faults.
+- Start from concrete examples and focused failing tests; implement the smallest
+  behavior that satisfies them.
+- Keep domain models to shapes and operations on those shapes, independent of
+  frameworks, effect libraries, UI, transport, and persistence. Keep external-input
+  parsing and validation at boundaries; keep workflow-specific evidence and
+  orchestration in the application.
+- Prefer direct, meaningful names and simple composition. Avoid unnecessary
+  wrappers, nesting, and abstractions for hypothetical future needs. Use named
+  modules rather than index files except at package entry points or where
+  conventions require them.
+- Comments are a last resort (see Code comments below). Refactor unclear code
+  instead of compensating with comments. Treat tests as readable, executable
+  documentation; make parameterized cases descriptive and easy to scan.
+- When a change breaks an existing test, update it to the new behavior. Never
+  delete, skip, or weaken an existing test, or drop any of its assertions,
+  without telling me first: name the test, say what it checked, and explain why
+  it should go. A replacement must keep every still-valid check.
+- Separate structural refactoring from behavior changes. Preserve observable
+  behavior during refactors and verify it; do not slip in new rules or speculative
+  domain concepts.
+- Do not add custom lint rules or verbose documentation merely to restate
+  conventions already demonstrated by the code.
+- Keep commits atomic. Aim for at most 500 changed lines (additions plus
+  deletions) per commit to make review easier. Implementation and all tests for that behavior
+  must land in the same commit, without exceptions. Merely including some tests
+  does not satisfy this: do not defer success, authorization, rollback, or other
+  coverage to a later commit. Split implementation and its corresponding tests
+  together by coherent behavior. If a split would make the change harder to
+  review or break atomicity, make a larger commit without asking for approval.
+- Use a rebase-based Git workflow; do not create merge commits. Update feature
+  branches by fetching and rebasing onto the upstream base branch, including
+  in linked worktrees. Do not invoke update helpers that merge or move to
+  another branch. If rebasing published commits requires a force-push, ask
+  first and use `--force-with-lease`, never plain `--force`.
+
+Keep personal preferences at user scope. Keep repository-specific boundaries,
+commands, and architectural decisions in the repository.
+
+## Git
+
+- Run git with `--no-pager` (e.g. `git --no-pager diff`): my `core.pager` is
+  delta, and a plain `git diff` from an agent shell hung until its timeout.
+
+## React effects
+
+- Never write code that calls or passes an effect hook React ships
+  (`useEffect`, `useLayoutEffect`, `useInsertionEffect`, `useEffectEvent`),
+  under any name or through any object, including inside a new custom hook.
+  The ban overrides project conventions: it holds even where the codebase
+  already writes effects. Leave existing effects alone unless the task is to
+  remove them; rewriting an existing effect counts as writing one.
+- Calling an existing hook is fine even when that hook uses effects inside,
+  whether it comes from a library or from the codebase.
+- Import React hooks by name. Never hold the React module as a value: no
+  default or namespace import of `react`, no `require` or `import()` of it.
+- Never modify, disable or work around the enforcement in
+  `~/.omp/agent/react-effect-ban` and its hook unless I ask. A session cannot
+  finish while code it added contains an effect.
+- Use the alternative that fits: an existing hook that already does the job;
+  compute derived values during render; handle user actions in event
+  handlers; reset state with a `key`; read external stores with
+  `useSyncExternalStore`; load data through the project's data layer (route
+  loader, query library, server component); set up DOM nodes or third-party
+  widgets in a ref callback that returns its cleanup.
+- Never ask me for permission to write an effect, and never stop your work to
+  ask about one: an alternative always exists, so find it and keep going.
+  Raise effects with me only after you have ruled out every alternative: then
+  leave that piece unbuilt, finish the rest, and in your final reply say what
+  the code needs and why each alternative fails.
+
+## Code comments
+
+- Write a comment only for what a future editor needs and the code cannot
+  express: an invariant the type system can't hold, a constraint from outside
+  the code, a contract callers rely on, or a deliberate choice a reader would
+  otherwise "fix". Express everything else in the code: a name, a type, an
+  assertion, a test.
+- Never narrate what the code does, and never put backstory in code (why a
+  change was made, what used to happen, incident stories). The backstory goes
+  in the ticket, PR description or commit message; a one-line ticket
+  reference (`ENG-1234`) stays in the code as the pointer to it.
+- These rules hold in every repository and override its comment style. A
+  hook has a model judge every comment a session adds, and a session cannot
+  finish while a rejected one remains. Never modify, disable or work around
+  `~/.omp/agent/comment-policy` and its hook unless I ask.
+
+## Credentials
+
+- Never read a credential file, not even through a filter like `grep -v`:
+  `~/.config/*/credentials*`, `~/.aws/credentials`, `~/.env-local`, `.env*`.
+  To check that one exists, run `test -f`. To use one, let the tool that owns
+  it read it.
+
