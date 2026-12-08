@@ -19,8 +19,6 @@ setupVersion: 3
 dev:
   autoqaConsent: denied
 hideThinkingBlock: true
-extensionRenderers:
-  assistantText: true
 task:
   agentModelOverrides:
     task: "@task"
