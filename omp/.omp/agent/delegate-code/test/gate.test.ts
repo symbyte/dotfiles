@@ -12,6 +12,18 @@ describe("the top-level session cannot change code", () => {
 		expect(delegationRefusal("main", "write", { path: "src/a.ts", content: "" })).toContain("src/a.ts");
 	});
 
+	test("a Vue component write is refused", () => {
+		expect(delegationRefusal("main", "write", { path: "src/Screen.vue", content: "<template />" })).toContain("src/Screen.vue");
+	});
+
+	test("a new extensionless script with a shebang is refused", () => {
+		const reason = delegationRefusal("main", "write", { path: "run", content: "#!/bin/sh\nexit 0\n" });
+		expect(reason).toContain("change to run was refused");
+		expect(reason).toContain(".vue");
+		expect(reason).toContain(".yml");
+		expect(reason).toContain("shebang");
+	});
+
 	test("an ast_edit over a directory is refused", () => {
 		expect(delegationRefusal("main", "ast_edit", { paths: ["src"], ops: [] })).toContain("src");
 	});
@@ -29,6 +41,13 @@ describe("the top-level session can still write meta files", () => {
 		["an internal URL", "write", { path: "local://x.md", content: "" }],
 		["JSON", "edit", { input: "[package.json#AB12]\nPUT 1.=1:\n+{}\n" }],
 		["text", "write", { path: "notes.txt", content: "" }],
+		["YAML", "write", { path: "secrets.yml", content: "enabled: false\n" }],
+		["TOML", "write", { path: "tool.toml", content: "enabled = false\n" }],
+		["INI", "write", { path: "tool.ini", content: "enabled = false\n" }],
+		["Git ignore rules", "write", { path: ".gitignore", content: "cache/\n" }],
+		["EditorConfig", "write", { path: ".editorconfig", content: "root = true\n" }],
+		["Dockerfile", "write", { path: "Dockerfile", content: "FROM scratch\n" }],
+		["Makefile", "write", { path: "Makefile", content: "all:\n" }],
 	])("%s", (_case, toolName, input) => {
 		expect(delegationRefusal("main", toolName, input)).toBeUndefined();
 	});
