@@ -145,6 +145,16 @@ ones that pin mutable contracts".
   To check that one exists, run `test -f`. To use one, let the tool that owns
   it read it.
 
+## Proof of facts
+
+- Give each fact in a reply or a hand-off its proof. The proof is the
+  command and what it printed, or the file and line.
+- Check each fact in this turn, after your last change to what it describes.
+  A memory, a note, a hand-off or your own earlier reply is not proof.
+- If you cannot prove a fact, check it first. If no tool can check it, do
+  not state it. Ask me for what you need to check it. A subagent names that
+  need in its hand-off.
+
 ## AWS
 
 - When a repository's skills or docs give AWS CLI commands, run them as

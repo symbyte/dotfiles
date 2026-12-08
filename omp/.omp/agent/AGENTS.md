@@ -47,7 +47,6 @@
      now, the evidence, each option with its cost, and your recommendation.
   4. These labeled lists, each started on a new line with its bold label:
      - **Not done:** work that is not done, committed, posted or pushed.
-     - **Unverified:** each claim you did not prove or check.
      - **Risks:** each risk, and when it applies.
      - **Failed steps:** each failed step and its workaround.
      - **My choices:** each choice you made for me without asking.
@@ -57,10 +56,6 @@
   or quote it. Never refer to an item by a number or label from an earlier
   reply.
 - Ask about one topic at a time. Name the other open topics at the end.
-- Present claims with the evidence behind them, never as "probably". If you
-  can check an assumption yourself (code, logs, docs, a query), check it and
-  report the result. Raise an untested assumption only when you need something
-  from me to test it, and say what you need.
 - Label your own proposals as yours and new. Never write an idea you just had
   as if it were already agreed, in the design, or something I asked for.
 
