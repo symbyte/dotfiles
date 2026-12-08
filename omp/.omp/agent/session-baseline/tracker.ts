@@ -1,8 +1,8 @@
 import { existsSync } from "node:fs";
 import { appendFile, readFile } from "node:fs/promises";
-import { homedir } from "node:os";
-import { dirname, isAbsolute, join, resolve } from "node:path";
+import { dirname, isAbsolute, join } from "node:path";
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
+import { absolutePath, appliedAstFiles, appliesPreview, astPreviews, isLocalPath } from "./ast-preview.ts";
 import { addedInFiles, readFiles, scanFiles, type FileBaseline, type FileContents, type Finding, type Located, type Scanner } from "./baseline.ts";
 import { beforeShellCall, shellWrites, type WorkingTree } from "./working-tree.ts";
 
@@ -12,9 +12,8 @@ type FileWrite<F extends Finding> = { readonly before: readonly FileContents[]; 
 
 export const fileWritingTools: ReadonlySet<string> = new Set(["edit", "write", "ast_edit"]);
 const shellTools: ReadonlySet<string> = new Set(["bash", "eval"]);
-export const writingTools: ReadonlySet<string> = new Set([...fileWritingTools, ...shellTools]);
+export const writingTools: ReadonlySet<string> = new Set(["edit", "write", ...shellTools]);
 
-const internalUrl = /^[a-z][a-z0-9+.-]*:\/\//i;
 const sectionHeader = /^\[(.+)#[0-9a-f]{4}\]\s*$/gim;
 const renameOperation = /^MV (.+)$/gm;
 
@@ -24,12 +23,7 @@ export const editedPaths = (toolName: string, input: Record<string, unknown>): s
 	const sections = [...patch.matchAll(sectionHeader)].map(match => match[1]);
 	const destinations = [...patch.matchAll(renameOperation)].map(match => match[1].trim().replace(/^"(.*)"$/, "$1"));
 	const named: unknown[] = Array.isArray(input.paths) ? input.paths : [input.path];
-	return [...new Set([...sections, ...destinations, ...named])].filter((path): path is string => typeof path === "string" && !internalUrl.test(path));
-};
-
-const toAbsolute = (path: string, cwd: string): string => {
-	const expanded = path.startsWith("~/") ? join(homedir(), path.slice(2)) : path;
-	return resolve(cwd, expanded);
+	return [...new Set([...sections, ...destinations, ...named])].filter((path): path is string => typeof path === "string" && isLocalPath(path));
 };
 
 const maximumStopBlocks = 3;
@@ -53,6 +47,7 @@ export const trackSession = <F extends Finding>(pi: Pick<ExtensionAPI, "on" | "a
 	const fileWrites = new Map<string, FileWrite<F>>();
 	const attempts = new Map<string, number>();
 	const shells = new Map<string, WorkingTree[]>();
+	const previews = astPreviews();
 	let shared: Shared | undefined;
 
 	const handedOverEntries = async (): Promise<Map<string, Entry<F>>> => {
@@ -96,6 +91,7 @@ export const trackSession = <F extends Finding>(pi: Pick<ExtensionAPI, "on" | "a
 		fileWrites.clear();
 		attempts.clear();
 		shells.clear();
+		previews.clear();
 		shared = sessionFile === undefined ? undefined : { role, file: join(rootArtifactDir(sessionFile), `${entryType}.jsonl`) };
 		for (const entry of branch) {
 			if (entry.type !== "custom") continue;
@@ -114,15 +110,20 @@ export const trackSession = <F extends Finding>(pi: Pick<ExtensionAPI, "on" | "a
 	pi.on("session_start", (_event, ctx) => restore(ctx.sessionManager.getBranch(), ctx.agent.kind, ctx.sessionManager.getSessionFile()));
 	pi.on("session_switch", (_event, ctx) => restore(ctx.sessionManager.getBranch(), ctx.agent.kind, ctx.sessionManager.getSessionFile()));
 	pi.on("tool_call", async (event, ctx) => {
-		if (shellTools.has(event.toolName)) {
+		const { toolName, input, toolCallId } = event;
+		const previewPaths = appliesPreview(toolName, input) ? previews.pending(ctx.agent.id) : [];
+		if (shellTools.has(toolName) || (toolName === "resolve" && previewPaths.length > 0)) {
 			try {
-				shells.set(event.toolCallId, await beforeShellCall(ctx.cwd, ownSource, warn));
+				shells.set(toolCallId, await beforeShellCall(ctx.cwd, ownSource, warn));
 			} catch (error) {
 				warn("Could not capture shell write baseline", { root: ctx.cwd, error: String(error) });
 			}
-			return;
 		}
-		const paths = [...new Set(editedPaths(event.toolName, event.input).map(path => toAbsolute(path, ctx.cwd)))].filter(ownSource);
+		const targets = toolName === "edit" || toolName === "write"
+			? editedPaths(toolName, input).map(path => absolutePath(path, ctx.cwd))
+			: previewPaths;
+		if (targets.length === 0) return;
+		const paths = [...new Set(targets)].filter(ownSource);
 		if (paths.length === 0) return;
 		try {
 			const before = await readFiles(paths);
@@ -131,13 +132,18 @@ export const trackSession = <F extends Finding>(pi: Pick<ExtensionAPI, "on" | "a
 			pi.logger.warn("Could not capture file write baseline", { entryType, paths, error: String(error) });
 		}
 	});
-	pi.on("tool_result", async event => {
+	pi.on("tool_result", async (event, ctx) => {
+		previews.observe(event, ctx.cwd, ctx.agent.id);
+		const actual = event.toolName === "resolve" || (event.toolName === "bash" && fileWrites.has(event.toolCallId))
+			? new Set(appliedAstFiles(event).map(path => absolutePath(path, ctx.cwd)))
+			: undefined;
 		const write = fileWrites.get(event.toolCallId);
 		if (write !== undefined) {
 			fileWrites.delete(event.toolCallId);
 			try {
 				const current = await readFiles(write.before.map(file => file.path));
-				await record(write.baseline.filter((_file, index) => write.before[index].text !== current[index].text));
+				await record(write.baseline.filter((file, index) =>
+					(actual === undefined || actual.has(file.path)) && write.before[index].text !== current[index].text));
 			} catch (error) {
 				pi.logger.warn("Could not attribute file writes", { entryType, error: String(error) });
 			}
@@ -145,9 +151,13 @@ export const trackSession = <F extends Finding>(pi: Pick<ExtensionAPI, "on" | "a
 		const before = shells.get(event.toolCallId);
 		if (before === undefined) return;
 		shells.delete(event.toolCallId);
+		if (actual?.size === 0 && event.toolName === "resolve") return;
+		const relevant = event.toolName === "resolve" && actual !== undefined
+			? (path: string) => actual.has(path) && ownSource(path)
+			: ownSource;
 		for (const tree of before) {
 			try {
-				const changed = await shellWrites(tree, ownSource, warn);
+				const changed = await shellWrites(tree, relevant, warn);
 				await record(await scanFiles(scanner, changed));
 			} catch (error) {
 				warn("Could not attribute shell writes", { root: tree.root, error: String(error) });

@@ -65,8 +65,10 @@ const reported = async (root: string, change: (ownWrite: OwnWrite) => void | Pro
 	await session.start();
 	await change(async (paths, apply) => {
 		await session.call("ast_edit", { paths });
+		await session.result("ast_edit", { applied: false, files: paths });
+		await session.call("resolve", { reason: "apply the session's rewrite" });
 		apply();
-		await session.result("ast_edit");
+		await session.result("resolve", { action: "apply", sourceToolName: "ast_edit", sourceResultDetails: { applied: true, files: paths } });
 	});
 	return (await session.added()).map(finding => `${relative(root, finding.path)}: ${finding.excerpt}`);
 };

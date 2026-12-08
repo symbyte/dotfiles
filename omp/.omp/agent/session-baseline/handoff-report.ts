@@ -1,4 +1,5 @@
 import type { ContextEvent, ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
+import { appliedAstFiles } from "./ast-preview.ts";
 import type { Finding, Located } from "./baseline.ts";
 import { writingTools, type SessionFindings } from "./tracker.ts";
 
@@ -26,7 +27,8 @@ export const reportSessionFindings = <F extends Finding>(pi: ExtensionAPI, optio
 
 	pi.on("tool_result", async (event, ctx) => {
 		const handoff = ctx.agent.kind === "main" && (event.toolName === "task" || event.toolName === "wait");
-		if (!handoff && (!writingTools.has(event.toolName) || (options.skipFailedWrites && event.isError))) return;
+		if (!handoff && !writingTools.has(event.toolName) && event.toolName !== "resolve") return;
+		if (!handoff && (event.toolName === "resolve" || (options.skipFailedWrites && event.isError)) && appliedAstFiles(event).length === 0) return;
 		let findings = await options.added();
 		if (handoff) {
 			const current = new Map<string, number>();

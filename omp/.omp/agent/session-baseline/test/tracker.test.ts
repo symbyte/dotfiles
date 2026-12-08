@@ -93,6 +93,86 @@ test("the first write allows a comment already present, and its new comment surv
 	expect(JSON.stringify(blocks)).not.toContain("outside comment");
 });
 
+test("applying a bulk AST preview reports a new comment in each written file, not comments already present at apply time", async () => {
+	const root = repo({});
+	const directory = join(root, "src");
+	mkdirSync(directory);
+	const first = join(directory, "first.ts");
+	const second = join(directory, "second.ts");
+	writeFileSync(first, "export const first = 1;\n");
+	writeFileSync(second, "export const second = 2;\n");
+	const agent = session(root, "sub", undefined, undefined, commentPolicy);
+	await agent.start();
+	await agent.call("ast_edit", { paths: ["src"] });
+	await agent.result("ast_edit", { applied: false, cwd: directory, files: ["first.ts", "second.ts"] });
+	writeFileSync(first, "// user comment before apply\nexport const first = 1;\n");
+	await agent.call("resolve", { reason: "apply the rewrite" });
+	appendFileSync(first, "// first applied comment\n");
+	appendFileSync(second, "// second applied comment\n");
+	const result = await agent.result("resolve", {
+		action: "apply", sourceToolName: "ast_edit", sourceResultDetails: { applied: true, files: ["src/first.ts", "src/second.ts"] },
+	});
+	const [report] = result.filter(Boolean);
+	expect(report).toEqual({ additionalContext: expect.stringContaining("src/first.ts:3  first applied comment") });
+	expect(report).toEqual({ additionalContext: expect.stringContaining("src/second.ts:2  second applied comment") });
+	expect(JSON.stringify(report)).not.toContain("user comment before apply");
+	expect((await agent.stop()).filter(Boolean)).toEqual([expect.objectContaining({ decision: "block" })]);
+});
+
+test("an abandoned AST preview does not report an external change in its target", async () => {
+	const root = repo({ "sample.ts": "export const n = 1;\n" });
+	const agent = session(root, "sub", undefined, undefined, commentPolicy);
+	await agent.start();
+	await agent.call("ast_edit", { paths: ["sample.ts"], ops: [{ pat: "1", out: "2; // staged comment" }] });
+	const preview = await agent.result("ast_edit", { applied: false, files: ["sample.ts"] });
+	expect(preview.filter(Boolean)).toEqual([]);
+	appendFileSync(join(root, "sample.ts"), "// external change after preview\n");
+	expect((await agent.stop()).filter(Boolean)).toEqual([]);
+});
+
+test("an AST apply reporting a stale preview still checks React effects in newly matched files", async () => {
+	const root = repo({ "first.ts": "export const first = 1;\n", "new-match.ts": "export const second = 2;\n" });
+	const agent = session(root, "sub", undefined, undefined, reactEffectBan);
+	await agent.start();
+	await agent.call("ast_edit", { paths: ["*.ts"] });
+	await agent.result("ast_edit", { applied: false, files: ["first.ts"] });
+	await agent.call("resolve", { reason: "apply the rewrite" });
+	appendFileSync(join(root, "new-match.ts"), 'import { useEffect } from "react";\nuseEffect(() => connect(), []);\n');
+	const result = await agent.result("resolve", {
+		action: "apply", sourceToolName: "ast_edit", sourceResultDetails: { applied: true, files: ["new-match.ts"] },
+	}, true);
+	expect(result.filter(Boolean)).toEqual([{
+		additionalContext: expect.stringMatching(/new-match\.ts:3:\d+ {2}useEffect/),
+	}]);
+	expect((await agent.stop()).filter(Boolean)).toEqual([expect.objectContaining({ decision: "block" })]);
+});
+
+test("a Bash-dispatched AST apply reports the comments it wrote", async () => {
+	const root = repo({ "sample.ts": "export const n = 1;\n" });
+	const agent = session(root, "sub", undefined, undefined, commentPolicy);
+	await agent.start();
+	await agent.call("ast_edit", { paths: ["*.ts"] });
+	await agent.result("ast_edit", { applied: false, files: ["sample.ts"] });
+	await agent.call("bash", { command: "resolve 'apply the rewrite'" });
+	appendFileSync(join(root, "sample.ts"), "// applied from Bash\n");
+	const result = await agent.result("bash", { toolCommands: [{
+		tool: "resolve", mode: "execute", exitCode: 0,
+		inner: { action: "apply", sourceToolName: "ast_edit", sourceResultDetails: { applied: true, files: ["sample.ts"] } },
+	}] });
+	expect(result.filter(Boolean)).toEqual([{ additionalContext: expect.stringContaining("sample.ts:2  applied from Bash") }]);
+});
+
+test("a preview result is not used as an opportunity to report old findings again", async () => {
+	const root = repo({ "sample.ts": "export const n = 1;\n" });
+	const agent = session(root, "sub", undefined, undefined, commentPolicy);
+	await agent.start();
+	await agent.call("write", { path: "sample.ts" });
+	appendFileSync(join(root, "sample.ts"), "// reported on write\n");
+	expect((await agent.result("write")).filter(Boolean)).toEqual([{ additionalContext: expect.stringContaining("reported on write") }]);
+	await agent.call("ast_edit", { paths: ["sample.ts"] });
+	expect((await agent.result("ast_edit", { applied: false, files: ["sample.ts"] })).filter(Boolean)).toEqual([]);
+});
+
 test("a heredoc is attributed, but differences between shell calls are not", async () => {
 	const root = repo({ "outside.lua": "return 1\n" });
 	const main = session(root, "main", undefined, undefined, commentPolicy);
@@ -250,13 +330,17 @@ describe("a session reports what it adds in repositories outside its cwd", () =>
 		expect(await main.reported()).toEqual([`${join(root, "b file.ts")}: BAD renamed`]);
 	});
 
-	test("an ast_edit to another repository is tracked from its paths", async () => {
+	test("an AST apply to another repository is tracked from the preview paths", async () => {
 		const other = repo({ "a.ts": "ok\n" });
 		const main = session(repo({}), "main", undefined);
 		await main.start();
 		await main.call("ast_edit", { paths: [join(other, "a.ts")], ops: [{ pat: "ok", out: "BAD two" }] });
+		await main.result("ast_edit", { applied: false, files: [join(other, "a.ts")] });
+		await main.call("resolve", { reason: "apply the external rewrite" });
 		writeFileSync(join(other, "a.ts"), "BAD two\n");
-		await main.result("ast_edit");
+		await main.result("resolve", {
+			action: "apply", sourceToolName: "ast_edit", sourceResultDetails: { applied: true, files: [join(other, "a.ts")] },
+		});
 		expect(await main.reported()).toEqual([`${join(other, "a.ts")}: BAD two`]);
 	});
 });

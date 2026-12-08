@@ -42,13 +42,15 @@ export const rulesRefusal = async (
 	cwd: string,
 	agent: AgentKind,
 	delivered: Set<string>,
+	previewPaths?: readonly string[],
 ): Promise<string | undefined> => {
-	const directories = new Set(editedPaths(toolName, input).map(target => targetDirectory(toolName, target, cwd)));
+	const targets = previewPaths ?? editedPaths(toolName, input);
+	const directories = new Set(targets.map(target => targetDirectory(toolName, target, cwd)));
 	if (directories.size === 0) return undefined;
 
-	const targets = await Promise.all([...directories].map(async directory => ({ directory, root: await repoRoot(directory) })));
+	const repositories = await Promise.all([...directories].map(async directory => ({ directory, root: await repoRoot(directory) })));
 	const pending = new Map<string, string>();
-	for (const { directory, root } of targets) {
+	for (const { directory, root } of repositories) {
 		if (root === undefined) continue;
 		for (const { path, realPath } of governingRules(directory, root, agent, delivered)) {
 			if (!pending.has(realPath)) pending.set(realPath, `=== ${relative(cwd, path)} ===\n${readFileSync(realPath, "utf8")}`);

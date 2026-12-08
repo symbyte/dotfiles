@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
 import nestedAgentsMd from "../../hooks/pre/nested-agents-md.ts";
+import type { TestResultDetails } from "../../session-baseline/test/extension-session.ts";
 import { rulesRefusal } from "../rules.ts";
 
 const lead = "Before this edit, read the repository rules below. They are the AGENTS.md files for the directories you are about to edit, and they bind your change. Follow them, then retry the edit if it still fits them.";
@@ -14,23 +15,28 @@ const blockedBy = (...files: Array<[string, string]>) => ({
 });
 
 type ToolInput = Parameters<typeof rulesRefusal>[1];
-type TestContext = { cwd: string; agent: { kind: "main" | "sub" } };
-type ToolCallHandler = (
-	event: { toolName: string; input: ToolInput },
+type TestContext = { cwd: string; agent: { kind: "main" | "sub"; id: string } };
+type TestResultIdentity = { toolCallId: string; parentToolCallId?: string };
+type TestEvent = { toolName: string; input: ToolInput; details?: TestResultDetails } & Partial<TestResultIdentity>;
+type ToolHandler = (
+	event: TestEvent,
 	ctx: TestContext,
-) => Promise<{ block?: boolean; reason?: string } | undefined>;
+) => Promise<{ block?: boolean; reason?: string } | undefined> | void;
 
 const session = (cwd: string, kind: "main" | "sub" = "sub") => {
-	const handlers = new Map<string, ToolCallHandler>();
+	const handlers = new Map<string, ToolHandler>();
 	nestedAgentsMd({
-		on(name: string, handler: ToolCallHandler) { handlers.set(name, handler); },
+		on(name: string, handler: ToolHandler) { handlers.set(name, handler); },
 	} as ExtensionAPI);
+	const context = { cwd, agent: { kind, id: kind } };
 	const call = (toolName: string, input: ToolInput) => {
 		const handle = handlers.get("tool_call");
 		if (!handle) throw new Error("Missing tool_call handler");
-		return handle({ toolName, input }, { cwd, agent: { kind } });
+		return handle({ toolName, input }, context);
 	};
-	return { call, write: (path: string) => call("write", { path, content: "new text" }) };
+	const result = (toolName: string, details?: TestResultDetails, identity: TestResultIdentity = { toolCallId: toolName }) =>
+		handlers.get("tool_result")?.({ toolName, input: {}, details, ...identity }, context);
+	return { call, result, write: (path: string) => call("write", { path, content: "new text" }) };
 };
 
 let temp: string;
@@ -162,4 +168,65 @@ test("ast_edit bulk selectors deliver rules for the selector directory but do no
 	expect(await agent.call("ast_edit", { paths: ["a/b/x.ts", "c/d/y.ts"] })).toEqual(
 		blockedBy(["a/b/AGENTS.md", "Nested rules"], ["c/d/AGENTS.md", "Glob descendant rules"]),
 	);
+});
+
+test("the first AST apply delivers rules for each actual preview path before the retry can apply", async () => {
+	put("a/deep/AGENTS.md", "First deep rules");
+	put("b/deep/AGENTS.md", "Second deep rules");
+	put("a/deep/x.ts", "export const x = 1;\n");
+	put("b/deep/y.ts", "export const y = 1;\n");
+	const agent = session(repo);
+	expect(await agent.call("ast_edit", { paths: ["a", "b"] })).toBeUndefined();
+	await agent.result("ast_edit", { applied: false, cwd: join(repo, "a"), files: ["deep/x.ts", "../b/deep/y.ts"] });
+
+	const input = { reason: "apply both rewrites" };
+	expect(await agent.call("resolve", input)).toEqual(
+		blockedBy(["a/deep/AGENTS.md", "First deep rules"], ["b/deep/AGENTS.md", "Second deep rules"]),
+	);
+	await agent.result("resolve");
+	expect(await agent.call("resolve", input)).toBeUndefined();
+});
+
+test("discarding the newest AST preview leaves only the older preview's rules to deliver", async () => {
+	put("a/deep/AGENTS.md", "Older preview rules");
+	put("b/deep/AGENTS.md", "Discarded preview rules");
+	const agent = session(repo);
+	await agent.result("ast_edit", { applied: false, files: ["a/deep/x.ts"] });
+	await agent.result("ast_edit", { applied: false, files: ["b/deep/y.ts"] });
+
+	expect(await agent.call("reject", { reason: "discard the newest preview" })).toBeUndefined();
+	await agent.result("reject", { action: "discard", sourceToolName: "ast_edit" });
+	expect(await agent.call("resolve", { reason: "apply the older preview" })).toEqual(
+		blockedBy(["a/deep/AGENTS.md", "Older preview rules"]),
+	);
+	await agent.result("resolve", { action: "apply", sourceToolName: "ast_edit", sourceResultDetails: { applied: true, files: ["a/deep/x.ts"] } });
+	expect(await agent.call("resolve", { reason: "nothing remains to apply" })).toBeUndefined();
+});
+
+test("a Bash resolve command delivers pending AST rules without blocking unrelated shell calls", async () => {
+	put("a/deep/AGENTS.md", "Deep rules");
+	const agent = session(repo);
+	await agent.result("ast_edit", { applied: false, files: ["a/deep/x.ts"] });
+
+	expect(await agent.call("bash", { command: "printf 'resolve is pending'" })).toBeUndefined();
+	const input = { command: "resolve 'apply the preview'" };
+	expect(await agent.call("bash", input)).toEqual(blockedBy(["a/deep/AGENTS.md", "Deep rules"]));
+	expect(await agent.call("bash", input)).toBeUndefined();
+});
+
+test("a Bash resolve reported by both child and parent consumes only one preview", async () => {
+	put("a/deep/AGENTS.md", "Older preview rules");
+	put("b/deep/AGENTS.md", "Newest preview rules");
+	const agent = session(repo);
+	await agent.result("ast_edit", { applied: false, files: ["a/deep/x.ts"] });
+	await agent.result("ast_edit", { applied: false, files: ["b/deep/y.ts"] });
+	const input = { command: "resolve 'apply latest'" };
+	expect(await agent.call("bash", input)).toEqual(blockedBy(["b/deep/AGENTS.md", "Newest preview rules"]));
+	expect(await agent.call("bash", input)).toBeUndefined();
+
+	const resolution = { action: "apply", sourceToolName: "ast_edit", sourceResultDetails: { applied: true, files: ["b/deep/y.ts"] } } as const;
+	await agent.result("resolve", resolution, { toolCallId: "outer:cmd:0", parentToolCallId: "outer" });
+	await agent.result("bash", { toolCommands: [{ tool: "resolve", mode: "execute", exitCode: 0, inner: resolution }] }, { toolCallId: "outer" });
+
+	expect(await agent.call("resolve", { reason: "apply older" })).toEqual(blockedBy(["a/deep/AGENTS.md", "Older preview rules"]));
 });
