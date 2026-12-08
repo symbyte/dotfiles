@@ -50,16 +50,16 @@
   it to the todo list as a blocker. Do this in the same response that first
   raises it, also when you raise it only in passing.
 - Write the blocker as `Blocker for Steven: <question>. Blocks: <exact text
-  of the blocked task>`. Put it in the phase of the blocked task. If no todo
-  list exists, make one.
+  of the blocked task>`. Put it in the phase of the blocked task, before that
+  task. The todo tool starts the first open item and appends only at the end
+  of a phase. So if the blocked task is already in the list, remove it, then
+  append the blocker and the task again in that order. If no todo list
+  exists, make one.
 - Do not start or finish a blocked task while its blocker is open. Do the
   work that does not wait on it.
 - Mark a blocker done only when I answer it. Remove it only when I say it
   does not apply. If I do not reply to it, it stays open. Never decide that
   it is not important because I did not mention it.
-- While a blocker is open, start each reply with the bold label **Blocked
-  on you:** and one line for each open blocker. This list takes the place of
-  the opening question.
 - A subagent cannot ask me. It names each blocker in its hand-off, and the
   top-level session adds it to the todo list.
 
