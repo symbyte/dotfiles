@@ -15,6 +15,7 @@ const hasTaskCompletion = (messages: ContextEvent["messages"]): boolean => messa
 type ReportOptions<F extends Finding> = {
 	readonly customType: string;
 	readonly added: SessionFindings<F>["added"];
+	readonly addedAfterWrite?: SessionFindings<F>["addedAfterWrite"];
 	readonly message: (findings: readonly Located<F>[], cwd: string) => string;
 	readonly skipFailedWrites?: boolean;
 };
@@ -29,7 +30,7 @@ export const reportSessionFindings = <F extends Finding>(pi: ExtensionAPI, optio
 		const handoff = ctx.agent.kind === "main" && (event.toolName === "task" || event.toolName === "wait");
 		if (!handoff && !writingTools.has(event.toolName) && event.toolName !== "resolve") return;
 		if (!handoff && (event.toolName === "resolve" || (options.skipFailedWrites && event.isError)) && appliedAstFiles(event).length === 0) return;
-		let findings = await options.added();
+		let findings = await (!handoff && options.addedAfterWrite ? options.addedAfterWrite(event) : options.added());
 		if (handoff) {
 			const current = new Map<string, number>();
 			findings = findings.filter(({ path, kind, key }) => {

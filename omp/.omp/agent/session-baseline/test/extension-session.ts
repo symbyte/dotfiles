@@ -34,13 +34,7 @@ type TestContext = {
 type HookResult = { readonly decision: "block"; readonly reason: string } | { readonly additionalContext: string } | { readonly messages: TestMessage[] } | void;
 type Handler = (event: TestEvent, ctx: TestContext) => HookResult | Promise<HookResult>;
 
-export const testSession = <F extends Finding>(
-	cwd: string,
-	scanner: Scanner<F>,
-	kind: "main" | "sub" = "main",
-	sessionFile?: string,
-	hook?: (api: ExtensionAPI) => void,
-) => {
+export const testExtensionSession = (cwd: string, kind: "main" | "sub", sessionFile?: string) => {
 	const handlers = new Map<string, Handler[]>();
 	const branch: TestBranch = [];
 	const warnings: string[] = [];
@@ -50,22 +44,38 @@ export const testSession = <F extends Finding>(
 		logger: { warn: (message: string) => warnings.push(message) },
 	};
 	const ctx = { cwd, agent: { kind, id: kind }, sessionManager: { getBranch: () => branch, getSessionFile: () => sessionFile } };
-	const fire = async (name: string, event: TestEvent): Promise<HookResult[]> => {
+	const fire = async (name: string, event: TestEvent, concurrent = false): Promise<HookResult[]> => {
+		const installed = handlers.get(name) ?? [];
+		if (concurrent) return Promise.all(installed.map(handler => handler(event, ctx)));
 		const results = [];
-		for (const handler of handlers.get(name) ?? []) results.push(await handler(event, ctx));
+		for (const handler of installed) results.push(await handler(event, ctx));
 		return results;
 	};
 	let callId = 0;
-	const findings = trackSession(pi, scanner, "test.baseline");
-	hook?.(pi as ExtensionAPI);
 	return {
+		pi: pi as ExtensionAPI,
 		start: () => fire("session_start", {}),
 		resume: () => fire("session_switch", {}),
-		call: (toolName: string, input: ToolInput) => fire("tool_call", { toolName, input, toolCallId: String(++callId) }),
+		call: (toolName: string, input: ToolInput, concurrent = false) => fire("tool_call", { toolName, input, toolCallId: String(++callId) }, concurrent),
 		result: (toolName: string, details?: TestResultDetails, isError = false) => fire("tool_result", { toolName, toolCallId: String(callId), isError, details }),
 		context: (messages: TestMessage[]) => fire("context", { messages }),
 		stop: () => fire("session_stop", {}),
 		warnings,
+	};
+};
+
+export const testSession = <F extends Finding>(
+	cwd: string,
+	scanner: Scanner<F>,
+	kind: "main" | "sub" = "main",
+	sessionFile?: string,
+	hook?: (api: ExtensionAPI) => void,
+) => {
+	const { pi, ...session } = testExtensionSession(cwd, kind, sessionFile);
+	const findings = trackSession(pi, scanner, "test.baseline");
+	hook?.(pi);
+	return {
+		...session,
 		added: findings.added,
 		reported: async () => (await findings.added()).map(finding => `${finding.path}: ${finding.excerpt}`),
 	};

@@ -1,12 +1,13 @@
-import { afterEach, describe, expect, test } from "bun:test";
-import { appendFileSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
 import commentPolicy from "../../hooks/post/comment-policy.ts";
 import reactEffectBan from "../../hooks/post/react-effect-ban.ts";
+import delegateCode from "../../hooks/pre/delegate-code.ts";
 import type { Finding, Scanner } from "../baseline.ts";
-import { testSession } from "./extension-session.ts";
+import { testExtensionSession, testSession } from "./extension-session.ts";
 
 const badLines: Scanner<Finding> = {
 	isSource: path => path.endsWith(".ts"),
@@ -42,6 +43,76 @@ const repo = (files: Readonly<Record<string, string>>): string => {
 	git(root, "commit", "-q", "--allow-empty", "-m", "start");
 	return root;
 };
+
+test.each([
+	["a serial Bash call", "bash", false],
+	["a concurrent eval call", "eval", true],
+] as const)("all three hooks share one Git status per side of %s", async (_name, tool, concurrent) => {
+	const root = repo({ "a.ts": "export const value = 1;\n", "notes.md": "before\n" });
+	const main = testExtensionSession(root, "main");
+	delegateCode(main.pi);
+	commentPolicy(main.pi);
+	reactEffectBan(main.pi);
+	const spawn = spyOn(Bun, "spawn");
+	const statuses = () => spawn.mock.calls.filter(([args]) => Array.isArray(args) && args[0] === "git" && args.includes("status"));
+	try {
+		await main.start();
+		await main.call(tool, {}, concurrent);
+		expect(statuses()).toHaveLength(1);
+		writeFileSync(join(root, "a.ts"), "export const value = 2;\n");
+		writeFileSync(join(root, "notes.md"), "after\n");
+		expect((await main.result(tool)).filter(Boolean)).toEqual([{ additionalContext: expect.stringContaining("undone") }]);
+		expect(statuses()).toHaveLength(2);
+		expect(statuses().every(([args]) => args.includes("--porcelain=v2"))).toBe(true);
+		expect(readFileSync(join(root, "a.ts"), "utf8")).toBe("export const value = 1;\n");
+		expect(readFileSync(join(root, "notes.md"), "utf8")).toBe("after\n");
+	} finally {
+		spawn.mockRestore();
+	}
+});
+
+test("an undone Bash write does not make the policies claim a file another session adds later", async () => {
+	const root = repo({});
+	const main = testExtensionSession(root, "main");
+	delegateCode(main.pi);
+	commentPolicy(main.pi);
+	reactEffectBan(main.pi);
+	await main.start();
+	await main.call("bash", {});
+	const file = join(root, "a.ts");
+	const effect = 'import { useEffect } from "react";\nuseEffect(() => connect(), []);\n';
+	writeFileSync(file, `// session comment\n${effect}`);
+	expect((await main.result("bash")).filter(Boolean)).toEqual([{ additionalContext: expect.stringContaining("undone") }]);
+	writeFileSync(file, `// external comment\n${effect}`);
+	expect((await main.stop()).filter(Boolean)).toEqual([]);
+});
+
+test("Bash does not lint unchanged React files", async () => {
+	const root = repo({ "a.ts": "export const value = 1;\n", "b.ts": "export const value = 2;\n", "notes.md": "before\n" });
+	const sub = testExtensionSession(root, "sub");
+	reactEffectBan(sub.pi);
+	await sub.start();
+	await sub.call("write", { path: "a.ts" });
+	appendFileSync(join(root, "a.ts"), 'import { useEffect } from "react";\nuseEffect(() => connect(), []);\n');
+	expect((await sub.result("write")).filter(Boolean)).toEqual([{ additionalContext: expect.stringContaining("useEffect") }]);
+	const spawn = spyOn(Bun, "spawn");
+	try {
+		await sub.call("bash", {});
+		writeFileSync(join(root, "notes.md"), "after\n");
+		expect((await sub.result("bash")).filter(Boolean)).toEqual([]);
+		expect(spawn.mock.calls.filter(([args]) => Array.isArray(args) && String(args[0]).endsWith("/oxlint"))).toEqual([]);
+		await sub.call("bash", {});
+		appendFileSync(join(root, "b.ts"), 'import { useEffect } from "react";\nuseEffect(() => disconnect(), []);\n');
+		expect((await sub.result("bash")).filter(Boolean)).toEqual([{ additionalContext: expect.stringContaining("b.ts:3:1  useEffect") }]);
+		const linted = spawn.mock.calls.flatMap(([args]) => Array.isArray(args) && String(args[0]).endsWith("/oxlint")
+			? [args.filter(arg => arg.endsWith(".ts"))]
+			: []);
+		expect(linted).toEqual([["0.ts"], ["0.ts"]]);
+	} finally {
+		spawn.mockRestore();
+	}
+	expect((await sub.stop()).filter(Boolean)).toEqual([expect.objectContaining({ decision: "block", reason: expect.stringContaining("useEffect") })]);
+});
 
 const session = (
 	cwd: string,

@@ -93,9 +93,20 @@ const added = <F extends Finding>(scanner: Scanner<F>, after: readonly Located<F
 
 const located = <F extends Finding>(path: string, findings: readonly F[]): Located<F>[] => findings.map(finding => ({ ...finding, path }));
 
-export const addedInFiles = async <F extends Finding>(scanner: Scanner<F>, baseline: readonly FileBaseline<F>[]): Promise<Located<F>[]> => {
-	const current = await captureFiles(scanner, baseline.map(file => file.path));
-	const allFindings = (files: readonly FileBaseline<F>[]) => files.flatMap(file => located(file.path, file.findings));
+export type ScanCache<F extends Finding> = Map<string, { readonly text: FileContents["text"]; readonly baseline: FileBaseline<F> }>;
+
+export const addedInFiles = async <F extends Finding>(scanner: Scanner<F>, baseline: readonly FileBaseline<F>[], cache?: ScanCache<F>): Promise<Located<F>[]> => {
+	const files = await readFiles(baseline.map(file => file.path));
+	let current: FileBaseline<F>[];
+	if (cache === undefined) {
+		current = await scanFiles(scanner, files);
+	} else {
+		const stale = files.filter(({ path, text }) => !cache.has(path) || cache.get(path)?.text !== text);
+		const scanned = await scanFiles(scanner, stale);
+		for (const [index, { path, text }] of stale.entries()) cache.set(path, { text, baseline: scanned[index] });
+		current = files.map(({ path }) => cache.get(path)!.baseline);
+	}
+	const allFindings = (snapshots: readonly FileBaseline<F>[]) => snapshots.flatMap(file => located(file.path, file.findings));
 	return added(scanner, allFindings(current), allFindings(baseline));
 };
 

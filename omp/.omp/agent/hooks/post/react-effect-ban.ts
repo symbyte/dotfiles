@@ -9,7 +9,7 @@ const alternatives =
 	"Replace each with an alternative: an existing hook that already does the job, a value computed during render, an event handler, a `key` to reset state, `useSyncExternalStore`, the project's data layer, or a ref callback that returns its cleanup. Import React hooks by name; never hold the React module as a value. Do not ask the user about it. Only if every alternative fails: remove the effect anyway, leave that piece unbuilt, and in your final reply say what it needs and why each alternative fails.";
 
 export default function reactEffectBan(pi: ExtensionAPI): void {
-	const session = trackSession(pi, effectScanner, "symbyte.react-effect-ban.baseline");
+	const session = trackSession(pi, effectScanner, "symbyte.react-effect-ban.baseline", { onlyReportChanged: true });
 
 	const violations = (findings: readonly Located<Finding>[], cwd: string): string[] =>
 		findings.map(finding => {
@@ -20,6 +20,7 @@ export default function reactEffectBan(pi: ExtensionAPI): void {
 	reportSessionFindings(pi, {
 		customType: "symbyte.react-effect-ban.report",
 		added: session.added,
+		addedAfterWrite: session.addedAfterWrite,
 		message: (found, cwd) => `React effects are banned (~/.omp/agent/RULES.md), and this session added effect code:\n${violations(found, cwd).join("\n")}\n${alternatives}`,
 		skipFailedWrites: true,
 	});

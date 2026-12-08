@@ -1,10 +1,11 @@
 import { existsSync } from "node:fs";
 import { appendFile, readFile } from "node:fs/promises";
 import { dirname, isAbsolute, join } from "node:path";
-import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
+import type { ExtensionAPI, ToolResultEvent } from "@oh-my-pi/pi-coding-agent";
 import { absolutePath, appliedAstFiles, appliesPreview, astPreviews, isLocalPath } from "./ast-preview.ts";
-import { addedInFiles, readFiles, scanFiles, type FileBaseline, type FileContents, type Finding, type Located, type Scanner } from "./baseline.ts";
-import { beforeShellCall, shellWrites, type WorkingTree } from "./working-tree.ts";
+import { addedInFiles, readFiles, scanFiles, type FileBaseline, type FileContents, type Finding, type Located, type ScanCache, type Scanner } from "./baseline.ts";
+import { acquireCallSnapshot, type CallSnapshot } from "./call-snapshot.ts";
+import { captureShellBaselines, shellWrites, type WorkingTree } from "./working-tree.ts";
 
 type Entry<F extends Finding> = FileBaseline<F> & { readonly kind: "file" };
 type StopEntry = { readonly kind: "stop"; readonly key: string };
@@ -37,16 +38,24 @@ type Shared = { readonly role: "main" | "sub"; readonly file: string };
 export type SessionFindings<F extends Finding> = {
 	/** Findings the session added, wherever it worked, each with an absolute path. */
 	readonly added: () => Promise<Located<F>[]>;
+	readonly addedAfterWrite: (event: ToolResultEvent) => Promise<Located<F>[]>;
 	readonly shouldBlock: (findings: readonly Located<F>[]) => boolean;
 };
 
 /** Records baselines for `scanner` as the session goes; `entryType` names its records in the session. */
-export const trackSession = <F extends Finding>(pi: Pick<ExtensionAPI, "on" | "appendEntry" | "logger">, scanner: Scanner<F>, entryType: string): SessionFindings<F> => {
+export const trackSession = <F extends Finding>(
+	pi: Pick<ExtensionAPI, "on" | "appendEntry" | "logger">,
+	scanner: Scanner<F>,
+	entryType: string,
+	{ onlyReportChanged = false } = {},
+): SessionFindings<F> => {
 	const stopEntryType = `${entryType}.stop-block`;
 	const entries = new Map<string, Entry<F>>();
 	const fileWrites = new Map<string, FileWrite<F>>();
 	const attempts = new Map<string, number>();
-	const shells = new Map<string, WorkingTree[]>();
+	const shells = new Map<string, { call: CallSnapshot; trees: WorkingTree[] }>();
+	const changed = new WeakSet<ToolResultEvent>();
+	const scanCache: ScanCache<F> | undefined = onlyReportChanged ? new Map() : undefined;
 	const previews = astPreviews();
 	let shared: Shared | undefined;
 
@@ -90,9 +99,11 @@ export const trackSession = <F extends Finding>(pi: Pick<ExtensionAPI, "on" | "a
 		entries.clear();
 		fileWrites.clear();
 		attempts.clear();
-		shells.clear();
 		previews.clear();
+		for (const { call } of shells.values()) call.release();
+		shells.clear();
 		shared = sessionFile === undefined ? undefined : { role, file: join(rootArtifactDir(sessionFile), `${entryType}.jsonl`) };
+		scanCache?.clear();
 		for (const entry of branch) {
 			if (entry.type !== "custom") continue;
 			const data = entry.data as Entry<F> | StopEntry | undefined;
@@ -106,6 +117,7 @@ export const trackSession = <F extends Finding>(pi: Pick<ExtensionAPI, "on" | "a
 
 	const warn = pi.logger.warn.bind(pi.logger);
 	const ownSource = (path: string): boolean => scanner.isSource(path) && !entries.has(path);
+	const shellSource = onlyReportChanged ? scanner.isSource : ownSource;
 
 	pi.on("session_start", (_event, ctx) => restore(ctx.sessionManager.getBranch(), ctx.agent.kind, ctx.sessionManager.getSessionFile()));
 	pi.on("session_switch", (_event, ctx) => restore(ctx.sessionManager.getBranch(), ctx.agent.kind, ctx.sessionManager.getSessionFile()));
@@ -113,9 +125,11 @@ export const trackSession = <F extends Finding>(pi: Pick<ExtensionAPI, "on" | "a
 		const { toolName, input, toolCallId } = event;
 		const previewPaths = appliesPreview(toolName, input) ? previews.pending(ctx.agent.id) : [];
 		if (shellTools.has(toolName) || (toolName === "resolve" && previewPaths.length > 0)) {
+			const call = acquireCallSnapshot(ctx.cwd, ctx.agent.id, toolCallId);
 			try {
-				shells.set(toolCallId, await beforeShellCall(ctx.cwd, ownSource, warn));
+				shells.set(toolCallId, { call, trees: await captureShellBaselines(await call.before, shellSource, warn) });
 			} catch (error) {
+				call.release();
 				warn("Could not capture shell write baseline", { root: ctx.cwd, error: String(error) });
 			}
 		}
@@ -123,11 +137,11 @@ export const trackSession = <F extends Finding>(pi: Pick<ExtensionAPI, "on" | "a
 			? editedPaths(toolName, input).map(path => absolutePath(path, ctx.cwd))
 			: previewPaths;
 		if (targets.length === 0) return;
-		const paths = [...new Set(targets)].filter(ownSource);
+		const paths = [...new Set(targets)].filter(shellSource);
 		if (paths.length === 0) return;
 		try {
 			const before = await readFiles(paths);
-			fileWrites.set(event.toolCallId, { before, baseline: await scanFiles(scanner, before) });
+			fileWrites.set(event.toolCallId, { before, baseline: await scanFiles(scanner, before.filter(file => ownSource(file.path))) });
 		} catch (error) {
 			pi.logger.warn("Could not capture file write baseline", { entryType, paths, error: String(error) });
 		}
@@ -142,35 +156,44 @@ export const trackSession = <F extends Finding>(pi: Pick<ExtensionAPI, "on" | "a
 			fileWrites.delete(event.toolCallId);
 			try {
 				const current = await readFiles(write.before.map(file => file.path));
-				await record(write.baseline.filter((file, index) =>
-					(actual === undefined || actual.has(file.path)) && write.before[index].text !== current[index].text));
+				const written = new Set(write.before.flatMap((file, index) =>
+					(actual === undefined || actual.has(file.path)) && file.text !== current[index].text ? [file.path] : []));
+				if (written.size > 0) changed.add(event);
+				await record(write.baseline.filter(file => written.has(file.path)));
 			} catch (error) {
 				pi.logger.warn("Could not attribute file writes", { entryType, error: String(error) });
 			}
 		}
-		const before = shells.get(event.toolCallId);
-		if (before === undefined) return;
+		const snapshot = shells.get(event.toolCallId);
+		if (snapshot === undefined) return;
 		shells.delete(event.toolCallId);
-		if (actual?.size === 0 && event.toolName === "resolve") return;
-		const relevant = event.toolName === "resolve" && actual !== undefined
-			? (path: string) => actual.has(path) && ownSource(path)
-			: ownSource;
-		for (const tree of before) {
-			try {
-				const changed = await shellWrites(tree, relevant, warn);
-				await record(await scanFiles(scanner, changed));
-			} catch (error) {
-				warn("Could not attribute shell writes", { root: tree.root, error: String(error) });
+		const { call, trees } = snapshot;
+		try {
+			if (actual?.size === 0 && event.toolName === "resolve") return;
+			const relevant = (path: string) => !call.restored.has(path) && shellSource(path) &&
+				(event.toolName !== "resolve" || actual === undefined || actual.has(path));
+			for (const tree of trees) {
+				try {
+					const files = await shellWrites(tree, relevant, warn, call.after);
+					if (files.length > 0) changed.add(event);
+					await record(await scanFiles(scanner, files.filter(file => ownSource(file.path))));
+				} catch (error) {
+					warn("Could not attribute shell writes", { root: tree.root, error: String(error) });
+				}
 			}
+		} finally {
+			call.release();
 		}
 	});
 
+	const added = async () => {
+		const merged = await handedOverEntries();
+		for (const [path, entry] of entries) merged.set(path, entry);
+		return addedInFiles(scanner, [...merged.values()], scanCache);
+	};
 	return {
-		added: async () => {
-			const merged = await handedOverEntries();
-			for (const [path, entry] of entries) merged.set(path, entry);
-			return addedInFiles(scanner, [...merged.values()]);
-		},
+		added,
+		addedAfterWrite: async event => !onlyReportChanged || changed.has(event) ? added() : [],
 		shouldBlock: findings => {
 			if (findings.length === 0) return false;
 			const key = JSON.stringify(findings.map(({ path, kind, key }) => JSON.stringify([path, kind, key])).sort());
