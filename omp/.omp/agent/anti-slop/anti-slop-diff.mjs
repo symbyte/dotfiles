@@ -39,15 +39,17 @@ const parseArgs = (argv) => {
   const files = [];
   let base;
   let logSource;
+  let json = false;
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === '--base') base = argv[++i];
     else if (arg === '--log') logSource = argv[++i];
+    else if (arg === '--json') json = true;
     else if (arg.startsWith('-')) throw new Error(`unknown option ${arg}`);
     else files.push(resolve(arg));
   }
   if (base === '' || logSource === '') throw new Error('--base and --log need a value');
-  return { files, base, logSource };
+  return { files, base, logSource, json };
 };
 
 /** The commit the branch's own changes start from; undefined before the first commit. */
@@ -112,28 +114,23 @@ const findingsFor = (root, base, files) => {
 
 const repoRoot = (path) => tryGit(statSync(path).isDirectory() ? path : dirname(path), ['rev-parse', '--show-toplevel']);
 
-const logFindings = (findings, source) => {
+const logEntries = (findings) => {
   const fileLines = new Map();
-  const at = new Date().toISOString();
-  const entries = findings.map((finding) => {
+  return findings.map((finding) => {
     if (!fileLines.has(finding.file)) fileLines.set(finding.file, readFileSync(finding.file, 'utf8').split('\n'));
     const snippet = fileLines.get(finding.file)[finding.line - 1]?.trim() ?? '';
     const fingerprint = createHash('sha1').update(`${finding.file}\0${finding.rule}\0${snippet}`).digest('hex').slice(0, 12);
-    return JSON.stringify({ at, source, repo: finding.root, file: relative(finding.root, finding.file), line: finding.line, rule: finding.rule, message: finding.message, snippet, fingerprint });
+    return { repo: finding.root, file: relative(finding.root, finding.file), line: finding.line, rule: finding.rule, message: finding.message, snippet, fingerprint };
   });
-  if (entries.length > 0) appendFileSync(findingsLog, `${entries.join('\n')}\n`);
 };
 
-const format = (findings) =>
-  findings
-    .map((finding) => {
-      const location = `${relative(process.cwd(), finding.file) || finding.file}:${finding.line}:${finding.column}`;
-      return `${location}  ${finding.rule}  ${finding.message}${finding.help ? `\n    help: ${finding.help}` : ''}`;
-    })
-    .join('\n');
+const format = (finding) => {
+  const location = `${relative(process.cwd(), finding.file) || finding.file}:${finding.line}:${finding.column}`;
+  return `${location}  ${finding.rule}  ${finding.message}${finding.help ? `\n    help: ${finding.help}` : ''}`;
+};
 
 const main = () => {
-  const { files, base, logSource } = parseArgs(process.argv.slice(2));
+  const { files, base, logSource, json } = parseArgs(process.argv.slice(2));
   const byRoot = new Map();
   if (files.length === 0) {
     const root = repoRoot(process.cwd()) ?? fail('not inside a git repository');
@@ -144,9 +141,16 @@ const main = () => {
     if (root) byRoot.set(root, [...(byRoot.get(root) ?? []), file]);
   }
   const findings = [...byRoot].flatMap(([root, rootFiles]) => findingsFor(root, resolveBase(root, base), rootFiles));
-  if (logSource) logFindings(findings, logSource);
   if (findings.length === 0) return 0;
-  process.stdout.write(`${format(findings)}\n`);
+  const entries = json || logSource ? logEntries(findings) : [];
+  if (logSource) {
+    const at = new Date().toISOString();
+    appendFileSync(findingsLog, `${entries.map((entry) => JSON.stringify({ at, source: logSource, ...entry })).join('\n')}\n`);
+  }
+  const output = json
+    ? JSON.stringify(findings.map((finding, index) => ({ entry: entries[index], report: format(finding) })))
+    : findings.map(format).join('\n');
+  process.stdout.write(`${output}\n`);
   return 1;
 };
 

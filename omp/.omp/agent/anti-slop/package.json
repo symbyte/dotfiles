@@ -3,6 +3,9 @@
   "private": true,
   "type": "module",
   "description": "Personal anti-slop check on lines a branch adds; see UPSTREAM.md",
+  "scripts": {
+    "test": "bun test"
+  },
   "devDependencies": {
     "@oxlint/plugins": "1.95.0",
     "oxlint": "1.95.0"
