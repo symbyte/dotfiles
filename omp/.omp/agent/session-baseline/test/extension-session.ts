@@ -10,14 +10,22 @@ type ToolInput = {
 	readonly command?: string;
 	readonly ops?: readonly { readonly pat: string; readonly out: string }[];
 };
-type TestEvent = { readonly toolName?: string; readonly input?: ToolInput; readonly toolCallId?: string; readonly isError?: boolean };
+type TestMessage = {
+	readonly role: "custom";
+	readonly customType: string;
+	readonly content: string;
+	readonly timestamp: number;
+	readonly display: boolean;
+	readonly details?: { readonly jobs: readonly { readonly jobId: string; readonly type: "task" | "bash"; readonly status: "completed" }[] };
+};
+type TestEvent = { readonly toolName?: string; readonly input?: ToolInput; readonly toolCallId?: string; readonly isError?: boolean; readonly messages?: TestMessage[] };
 type TestBranch = { type: string; customType: string; data: unknown }[];
 type TestContext = {
 	readonly cwd: string;
 	readonly agent: { readonly kind: "main" | "sub" };
 	readonly sessionManager: { readonly getBranch: () => TestBranch; readonly getSessionFile: () => string | undefined };
 };
-type HookResult = { readonly decision: "block"; readonly reason: string } | { readonly additionalContext: string } | void;
+type HookResult = { readonly decision: "block"; readonly reason: string } | { readonly additionalContext: string } | { readonly messages: TestMessage[] } | void;
 type Handler = (event: TestEvent, ctx: TestContext) => HookResult | Promise<HookResult>;
 
 export const testSession = <F extends Finding>(
@@ -49,6 +57,7 @@ export const testSession = <F extends Finding>(
 		resume: () => fire("session_switch", {}),
 		call: (toolName: string, input: ToolInput) => fire("tool_call", { toolName, input, toolCallId: String(++callId) }),
 		result: (toolName: string) => fire("tool_result", { toolName, toolCallId: String(callId), isError: false }),
+		context: (messages: TestMessage[]) => fire("context", { messages }),
 		stop: () => fire("session_stop", {}),
 		warnings,
 		added: findings.added,

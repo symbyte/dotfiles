@@ -261,7 +261,71 @@ describe("a session reports what it adds in repositories outside its cwd", () =>
 	});
 });
 
+const completion = (jobId: string, type: "task" | "bash" = "task") => ({
+	role: "custom",
+	customType: "async-result",
+	content: "The background job completed.",
+	timestamp: 100,
+	display: true,
+	details: { jobs: [{ jobId, type, status: "completed" }] },
+} as const);
+
 describe("the top-level session reports what its subagents add", () => {
+	const policies = [
+		["comment", commentPolicy, "a.ts", "// subagent comment\n", "a.ts:1  subagent comment", "// a different comment\n", "a different comment"],
+		["React effect", reactEffectBan, "a.tsx", 'import { useEffect } from "react";\nuseEffect(() => run(), []);\n', "a.tsx:2:1  useEffect(() => run(), [])", "useEffect(() => stop(), []);\n", "useEffect(() => stop(), [])"],
+	] as const;
+	const deliveries = ["task", "wait", "async completion"] as const;
+	test.each(deliveries.flatMap(delivery => policies.map(policy => [delivery, ...policy] as const)))("%s reports a subagent's %s only to the top-level session", async (delivery, _name, hook, path, content, location, more, newFinding) => {
+		const files = sessionFiles();
+		const root = repo({});
+		const main = session(root, "main", files.main, undefined, hook);
+		const sub = session(root, "sub", files.sub("Child.jsonl"), undefined, hook);
+		const firstCompletion = completion("Child");
+		const contextReports = async () => (await main.context([firstCompletion])).flatMap(result => result && "messages" in result
+			? result.messages.filter(message => message !== firstCompletion).map(message => message.content)
+			: []);
+		const toolReports = async (toolName: string) => (await main.result(toolName)).flatMap(result => result && "additionalContext" in result ? [result.additionalContext] : []);
+		await main.start();
+		await main.call("task", {});
+		expect((await main.result("task")).filter(Boolean)).toEqual([]);
+
+		await main.call(delivery === "wait" ? "wait" : "task", {});
+		await sub.start();
+		await sub.call("write", { path });
+		writeFileSync(join(root, path), content);
+		const [writeReport] = (await sub.result("write")).flatMap(result => result && "additionalContext" in result ? [result.additionalContext] : []);
+		expect(writeReport).toContain(location);
+		await sub.call("task", {});
+		expect((await sub.result("task")).filter(Boolean)).toEqual([]);
+		await sub.call("wait", {});
+		expect((await sub.result("wait")).filter(Boolean)).toEqual([]);
+		expect((await sub.context([firstCompletion])).filter(Boolean)).toEqual([]);
+		expect((await main.context([completion("Shell", "bash")])).filter(Boolean)).toEqual([]);
+		const firstReport = `A subagent you started added these. Send the fix back to an implementer.\n${writeReport}`;
+		expect(await (delivery === "async completion" ? contextReports() : toolReports(delivery))).toEqual([firstReport]);
+
+		await main.call("wait", {});
+		expect(await toolReports("wait")).toEqual(delivery === "async completion" ? [firstReport] : []);
+		expect(await contextReports()).toEqual([firstReport]);
+		expect(await contextReports()).toEqual([firstReport]);
+
+		await sub.call("write", { path });
+		appendFileSync(join(root, path), `\n${more}`);
+		await sub.result("write");
+		const [contextReport] = await contextReports();
+		expect(contextReport).toContain(newFinding);
+		expect(contextReport).toContain(location);
+		await main.call("task", {});
+		const [toolReport] = await toolReports("task");
+		expect(toolReport).toContain(newFinding);
+		expect(toolReport).not.toContain(location);
+		await main.call("wait", {});
+		expect(await toolReports("wait")).toEqual([]);
+		rmSync(join(root, path));
+		expect(await contextReports()).toEqual([]);
+	});
+
 	test("a subagent's addition in a repository the top-level session never touched", async () => {
 		const files = sessionFiles();
 		const other = repo({ "a.ts": "ok\n" });

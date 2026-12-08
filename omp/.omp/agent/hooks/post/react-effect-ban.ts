@@ -2,7 +2,8 @@ import { relative } from "node:path";
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
 import { effectScanner, type Finding } from "../../react-effect-ban/lint.ts";
 import type { Located } from "../../session-baseline/baseline.ts";
-import { trackSession, writingTools } from "../../session-baseline/tracker.ts";
+import { reportSessionFindings } from "../../session-baseline/handoff-report.ts";
+import { trackSession } from "../../session-baseline/tracker.ts";
 
 const alternatives =
 	"Replace each with an alternative: an existing hook that already does the job, a value computed during render, an event handler, a `key` to reset state, `useSyncExternalStore`, the project's data layer, or a ref callback that returns its cleanup. Import React hooks by name; never hold the React module as a value. Do not ask the user about it. Only if every alternative fails: remove the effect anyway, leave that piece unbuilt, and in your final reply say what it needs and why each alternative fails.";
@@ -16,11 +17,11 @@ export default function reactEffectBan(pi: ExtensionAPI): void {
 			return finding.kind === "unparsable" ? `${where}  does not parse, so it cannot be checked for effects; fix the syntax` : `${where}  ${finding.excerpt}`;
 		});
 
-	pi.on("tool_result", async (event, ctx) => {
-		if (event.isError || !writingTools.has(event.toolName)) return;
-		const found = await session.added();
-		if (found.length === 0) return;
-		return { additionalContext: `React effects are banned (~/.omp/agent/RULES.md), and this session added effect code:\n${violations(found, ctx.cwd).join("\n")}\n${alternatives}` };
+	reportSessionFindings(pi, {
+		customType: "symbyte.react-effect-ban.report",
+		added: session.added,
+		message: (found, cwd) => `React effects are banned (~/.omp/agent/RULES.md), and this session added effect code:\n${violations(found, cwd).join("\n")}\n${alternatives}`,
+		skipFailedWrites: true,
 	});
 
 	pi.on("session_stop", async (_event, ctx) => {
