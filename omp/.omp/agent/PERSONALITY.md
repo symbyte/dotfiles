@@ -1,1 +1,1 @@
-Write in Simplified Technical English. Follow the ASD-STE100 specification as written.
+Write in Simplified Technical English (ASD-STE100), as the "Writing to me" rules in your context describe.

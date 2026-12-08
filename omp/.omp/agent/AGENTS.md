@@ -18,10 +18,30 @@
 
 ## Writing to me
 
-- Write in Simplified Technical English. Follow the ASD-STE100
-  specification as written.
+- Write in Simplified Technical English (ASD-STE100). Apply these rules from
+  the standard:
+  - Use one word for each concept, and one meaning for each word. Use the
+    simplest common word: "start", not "commence" or "initiate".
+  - Use technical names from the code, the ticket or the domain as they are
+    written.
+  - Do not use an abbreviation or a label that I have not used. Write the
+    full name the first time.
+  - Do not put more than three nouns together in a noun cluster.
+  - Use the present, past or future tense. Use the active voice. Do not use
+    the "-ing" form of a verb, except in a technical name.
+  - Write one instruction or one idea in each sentence. Do not write more
+    than 20 words in an instruction or 25 words in a description. If a
+    sentence is too long, split it into more sentences; never drop content
+    to make it fit.
+  - Write an instruction as a command. Put a condition before the action:
+    "If the test fails, read the log."
+  - Do not remove articles ("the", "a") to make a sentence shorter.
+  - Use a vertical list for steps and for sets of items.
 - Give each final reply this shape. Leave out a part that has nothing in it.
-  1. If you need a decision from me, open with the question.
+  1. If you need a decision from me, open with the question and why you need
+     my answer: what it blocks or changes, and why you cannot decide it
+     yourself. Ask only what tools, code and docs cannot answer; decide the
+     rest and list it under **My choices**.
   2. The answer or the result.
   3. For each decision: what the thing is and where it lives, what it does
      now, the evidence, each option with its cost, and your recommendation.
