@@ -1,6 +1,7 @@
 import { realpathSync } from "node:fs";
 import { basename, extname, join } from "node:path";
 import type { Finding, Scanner, Source } from "../session-baseline/baseline.ts";
+import type { ScriptComments } from "./script-comments.ts";
 
 // Finds every comment in a source file without judging it. JavaScript and
 // TypeScript go through a real parser, Python through its own tokenizer; other
@@ -162,22 +163,23 @@ const output = async (command: readonly string[], stdin: string): Promise<string
 // node_modules is installed next to the real files in dotfiles, not next to the stow links.
 const scriptParser = join(realpathSync(import.meta.dir), "script-comments.ts");
 
-type ScriptComment = { readonly type: "Line" | "Block"; readonly value: string; readonly start: number; readonly end: number };
+const scriptTail: Syntax = { line: ["//"], block: [["/*", "*/"]], strings: [backslash('"'), backslash("'"), backslash("`")] };
 
 const scriptComments = async (sources: readonly Source[]): Promise<Raw[][]> => {
 	if (sources.length === 0) return [];
 	const bun = Bun.which("bun");
 	if (bun === null) throw new Error("bun is not on PATH, so JavaScript and TypeScript comments cannot be read");
 	// SAFETY: the shape `script-comments.ts` prints.
-	const parsed = JSON.parse(await output([bun, scriptParser], JSON.stringify(sources))) as readonly (readonly ScriptComment[])[];
-	return parsed.map(found =>
-		found.map(comment => ({
+	const parsed = JSON.parse(await output([bun, scriptParser], JSON.stringify(sources))) as readonly ScriptComments[];
+	return parsed.map(({ comments, readTo }, index) => [
+		...comments.map(comment => ({
 			start: comment.start,
 			end: comment.end,
 			marker: comment.type === "Line" ? "//" : undefined,
 			text: words(comment.type === "Line" ? comment.value.replace(/^\//, "") : comment.value.replace(/^\*/, "")),
 		})),
-	);
+		...lexComments(scriptTail, sources[index].text.slice(readTo)).map(raw => ({ ...raw, start: readTo + raw.start, end: readTo + raw.end })),
+	]);
 };
 
 const startsWith = (text: string, at: number, token: string): boolean => text.startsWith(token, at);

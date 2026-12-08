@@ -164,6 +164,20 @@ test("the first write allows a comment already present, and its new comment surv
 	expect(JSON.stringify(blocks)).not.toContain("outside comment");
 });
 
+test("the first edit of a TypeScript file that does not parse allows its comments after the syntax error and reports the one it adds", async () => {
+	const misplaced = "describe('release', () => {\n  it('deletes', () => {});\n});\n\n      'inv_open',\n";
+	const complete = "describe('complete', () => {\n  it('stamps', () => {\n    // The SetNull'd line never reaches the UPDATE.\n    expect(1).toBe(1);\n  });\n});\n";
+	const root = repo({ "a.test.ts": `describe('lock', () => {\n  it('holds', () => {\n    expect([\n${misplaced}    ]);\n  });\n});\n${complete}` });
+	const main = session(root, "main", undefined, undefined, commentPolicy);
+	await main.start();
+	await main.call("edit", { path: "a.test.ts" });
+	writeFileSync(join(root, "a.test.ts"), `describe('lock', () => {\n  it('holds', () => {\n    expect([\n      'inv_open',\n    ]);\n  });\n});\n// added by the session\n${complete}`);
+	await main.result("edit");
+	const blocks = (await main.stop()).filter(Boolean);
+	expect(blocks).toEqual([expect.objectContaining({ decision: "block", reason: expect.stringContaining("a.test.ts:8  added by the session") })]);
+	expect(JSON.stringify(blocks)).not.toContain("SetNull");
+});
+
 test("applying a bulk AST preview reports a new comment in each written file, not comments already present at apply time", async () => {
 	const root = repo({});
 	const directory = join(root, "src");

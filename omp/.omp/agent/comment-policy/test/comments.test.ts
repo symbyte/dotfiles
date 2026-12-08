@@ -89,6 +89,15 @@ test("Python that does not parse falls back to the lexer", async () => {
 	expect(await commentsIn("a.py", 'def f(:\n    s = "# not"  # yes\n')).toEqual(["yes"]);
 });
 
+test("TypeScript that does not parse still yields the comments after each syntax error", async () => {
+	const text = "describe('a', () => {\n  // before\n});\n});\nconst s = '// not';\n// after one\n)\n// after two\n";
+	expect(await commentsIn("a.ts", text)).toEqual(["before", "after one", "after two"]);
+});
+
+test("TypeScript with more syntax errors than the parser retries still yields its last comment", async () => {
+	expect(await commentsIn("a.ts", `${")\n".repeat(1_000)}const s = '// not';\n// last\n`)).toEqual(["last"]);
+});
+
 test("the same words reformatted keep one key, so a reflowed comment is not a new one", async () => {
 	const [[a], [b]] = await scan([
 		{ name: "a.ts", text: "/**\n * Keeps   the lock\n * held.\n */" },
