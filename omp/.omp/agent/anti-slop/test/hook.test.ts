@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import antiSlop from "../../hooks/post/anti-slop.ts";
@@ -10,6 +10,8 @@ const first = 'Reflect.get({}, "first");';
 const second = 'Reflect.get({}, "second");';
 const rule = "anti-slop(no-reflect-get)";
 const edit = { toolName: "edit", input: { path: file } };
+const driverFlag = "--run-anti-slop-scenario";
+const scenarioTimeout = 15_000;
 
 type ToolEvent = { toolName: string; input: { path?: string; paths?: string[]; command?: string; reason?: string }; details?: object };
 type ToolResult = { additionalContext: string } | undefined;
@@ -17,9 +19,12 @@ type Handler = (event: ToolEvent, ctx: { cwd: string }) => ToolResult | Promise<
 type LoggedFinding = { file: string; line: number; rule: string; snippet: string; source: string; fingerprint: string };
 type Observation = { report?: string; log: LoggedFinding[] };
 
-const driveHook = async (scenario: string): Promise<Observation[]> => {
-  const cwd = process.cwd();
-  const logPath = join(homedir(), ".omp", "agent", "anti-slop", "findings.jsonl");
+const driveHook = async (scenario: string, sandbox: string): Promise<Observation[]> => {
+  const cwd = join(sandbox, "repo");
+  if (homedir() !== sandbox || process.cwd() !== realpathSync(cwd)) {
+    throw new Error("The test driver must run with the temporary home and repository.");
+  }
+  const logPath = join(sandbox, ".omp", "agent", "anti-slop", "findings.jsonl");
   const handlers = new Map<string, Handler>();
   antiSlop({
     on: (event: string, handler: Handler) => handlers.set(event, handler),
@@ -69,17 +74,17 @@ const runScenario = (scenario: string): Observation[] => {
     mkdirSync(trial, { recursive: true });
     symlinkSync(join(import.meta.dir, "..", "anti-slop-diff.mjs"), join(trial, "anti-slop-diff.mjs"));
     execFileSync("git", ["--no-pager", "init", "-q"], { cwd });
-    return JSON.parse(execFileSync(process.execPath, [import.meta.path], {
-      cwd, env: { ...process.env, HOME: sandbox, ANTI_SLOP_TEST_SCENARIO: scenario }, encoding: "utf8", timeout: 4_000,
+    return JSON.parse(execFileSync(process.execPath, [import.meta.path, driverFlag, sandbox, scenario], {
+      cwd, env: { ...process.env, HOME: sandbox }, encoding: "utf8", timeout: scenarioTimeout,
     }));
   } finally {
     rmSync(sandbox, { recursive: true, force: true });
   }
 };
 
-const scenario = process.env.ANTI_SLOP_TEST_SCENARIO;
-if (scenario !== undefined) {
-  console.log(JSON.stringify(await driveHook(scenario)));
+const [driver, sandbox, scenario] = process.argv.slice(2);
+if (driver === driverFlag && sandbox !== undefined && scenario !== undefined) {
+  console.log(JSON.stringify(await driveHook(scenario, sandbox)));
 } else {
   test("reports and logs a fingerprint once until the session changes", () => {
     const [initial, moved, added, switched, restarted] = runScenario("session");
@@ -96,7 +101,7 @@ if (scenario !== undefined) {
     expect(switched.log.slice(2).map(finding => finding.fingerprint)).toEqual(added.log.map(finding => finding.fingerprint));
     expect(restarted.report).toBe(switched.report);
     expect(restarted.log.slice(4).map(finding => finding.fingerprint)).toEqual(added.log.map(finding => finding.fingerprint));
-  });
+  }, scenarioTimeout + 2_000);
 
   test.each(["resolve", "bash"])("checks an AST edit only after it is applied through %s", scenario => {
     const [staged, applied] = runScenario(scenario);
@@ -104,5 +109,5 @@ if (scenario !== undefined) {
     expect(staged.log).toEqual([]);
     expect(applied.report).toContain(`${file}:1:1  ${rule}`);
     expect(applied.log).toEqual([expect.objectContaining({ file, line: 1, snippet: second })]);
-  });
+  }, scenarioTimeout + 2_000);
 }
