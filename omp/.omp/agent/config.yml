@@ -56,3 +56,15 @@ retry:
       - ollama/qwen3.5:35b-agent
 todo:
   reminders: false
+skills:
+  manualSkills:
+    - aws-sdk-swift-usage
+    - aws-blocks
+    - launch-with-aws
+    - aws-cdk
+    - aws-cloudformation
+    - aws-well-architected-review
+    - aws-ai-ml
+    - aws-auth
+    - signing-in-to-aws
+    - update-main
