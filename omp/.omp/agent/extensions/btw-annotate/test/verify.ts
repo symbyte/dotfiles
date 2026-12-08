@@ -10,6 +10,7 @@ import type {
 } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/types";
 import type { BtwHistoryRecord, BtwHistoryTurn } from "@oh-my-pi/pi-coding-agent/session/btw-history";
 import { executeBuiltinSlashCommand } from "@oh-my-pi/pi-coding-agent/slash-commands/builtin-registry";
+import { decodeKey } from "@oh-my-pi/pi-tui/driver/input/keys";
 import register from "../index";
 
 type Open = ExtensionContext["annotations"]["open"];
@@ -58,7 +59,13 @@ function harness(scenario: Scenario) {
 	};
 	return {
 		command: () => commands.get("btw-annotate")!("", ctx as never),
-		shortcut: () => shortcuts.get("alt+shift+b")!(ctx as never),
+		shortcut: () => {
+			const key = decodeKey("\x1bS", { kitty: false, backspaceIsCtrl: false });
+			assert.equal(key?.id, "alt+shift+s", "omp decodes legacy Alt+Shift+S as the expected shortcut");
+			const handler = shortcuts.get(key.id);
+			assert.ok(handler, "legacy Alt+Shift+S reaches the registered annotation shortcut");
+			return handler(ctx as never);
+		},
 		focus: async (agentId: string | undefined) => {
 			const previousAgentId = viewedAgentId;
 			viewedAgentId = agentId;

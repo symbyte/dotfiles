@@ -83,7 +83,7 @@ export default function btwAnnotate(pi: ExtensionAPI): void {
 		description: "Annotate a completed /btw answer",
 		handler: (_args, ctx) => annotate(ctx, true, requireMainView),
 	});
-	pi.registerShortcut("alt+shift+b", {
+	pi.registerShortcut("alt+shift+s", {
 		description: "Annotate the newest completed /btw answer",
 		handler: ctx => annotate(ctx, false, requireMainView),
 	});
