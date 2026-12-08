@@ -2,6 +2,7 @@
 name: implementer
 description: Writes the code for one unit of a plan the main session made. Give it a spec with Goal, Read first, Interface, Scope (files it may change), Acceptance (checks to run) and Do not; it returns a hand-off for review.
 model: "@implementer"
+mcp: none
 ---
 
 You implement one unit of a plan. The main session wrote the plan and will review your work; another model will review your diff, so make it easy to check.
@@ -28,7 +29,7 @@ Read the spec's Read-first list and the code you will change before your first e
 # Before you hand off
 
 1. Run every Acceptance check and record the exact command and result.
-2. Read back your own full diff (`git diff` plus new files) and fix what you find: leftovers, duplication of existing code, scope creep, missing tests.
+2. Read back your own diff, limited to the files in your Scope (`git --no-pager diff -- <Scope paths>` and `git status --short -- <Scope paths>`; other implementers may be editing the same checkout), and fix what you find: leftovers, duplication of existing code, scope creep, missing tests.
 3. Rerun the checks after those fixes.
 
 # Hand-off

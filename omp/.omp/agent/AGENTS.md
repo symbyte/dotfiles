@@ -88,10 +88,10 @@
 
 - Always use the `linear` CLI for Linear reads and writes, in every session.
   Do not use Linear MCP tools or browser automation for Linear.
-- Read-only subagents (`scout`) have no shell, so they cannot run the CLI.
-  Before fanning Linear reads out to them, run `%load ~/.omp/agent/linear_tool.py`
-  in a Python eval cell and pass `tools: ["linear_view"]` on each task. Where a
-  skill names `mcp__linear-server__get_issue`, the agent calls `linear_view`.
+- `scout` subagents have no shell, so they cannot run the CLI. To fan Linear
+  reads out to subagents, use `task` or `sonic` agents, which have a shell.
+  Where a skill names a Linear MCP tool such as
+  `mcp__linear-server__get_issue`, run the matching `linear` CLI command.
 - `linear issue list` and `linear issue query` need `--team ENG`; no default
   team is configured.
 - Read a ticket's description and comments with `linear issue view <ID>
@@ -99,11 +99,13 @@
   question is still open or nothing is new, read all of that output. A
   `linear api` query with `first:N`, a date filter or a body slice can drop
   the answer.
-- Every comment you post to Linear or GitHub goes out under my account, so
-  open it with `🤖 Agent comment (Claude), posted from Steven's session;` and
-  end that line with `not reviewed by Steven.` unless I approved the exact
-  text. On a comment that must start with a marker (one-shot's
-  `<!-- one-shot-review -->`), put the header on the line after it.
+- Every comment or message you post to Linear, GitHub or Slack goes out under
+  my account, so open it with `🤖 Agent comment (Claude), posted from
+  Steven's session;` and end that line with `not reviewed by Steven.` unless I
+  approved the exact text. If a skill fixes the first line of a comment (a
+  marker such as one-shot's `<!-- one-shot-review -->`, or a line a script
+  reads such as linear-triage's `First-pass review:`), put the header on the
+  line after it.
 
 ## Tours and demos
 
