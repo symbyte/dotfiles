@@ -27,7 +27,7 @@ task:
     reviewer: "@slow"
     security-reviewer: "@slow"
   isolation:
-    enabled: true
+    enabled: false
   showResolvedModelBadge: true
   enableLsp: true
   maxConcurrency: 4

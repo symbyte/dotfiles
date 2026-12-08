@@ -1,0 +1,39 @@
+providers:
+  ollama:
+    baseUrl: http://127.0.0.1:11434/v1
+    api: openai-responses
+    auth: none
+    discovery:
+      type: ollama
+    modelOverrides:
+      "qwen3.5:9b":
+        contextWindow: 32768
+        maxTokens: 8192
+      "qwen3.5:4b":
+        contextWindow: 32768
+        maxTokens: 8192
+      "qwen3.5:35b-agent":
+        name: Qwen3.5 35B-A3B (agent)
+        contextWindow: 131072
+        maxTokens: 16384
+      "bonsai-2:27b-agent":
+        contextWindow: 131072
+        maxTokens: 16384
+      "qwen3.6:35b-a3b-coding-agent":
+        contextWindow: 131072
+        maxTokens: 16384
+      "qwen3.5:35b":
+        contextWindow: 131072
+        maxTokens: 16384
+      "bonsai-2:27b":
+        contextWindow: 131072
+        maxTokens: 16384
+      "qwen3.6:35b-a3b-coding":
+        contextWindow: 131072
+        maxTokens: 16384
+      "qwen3.6:35b-a3b-q8_0":
+        contextWindow: 131072
+        maxTokens: 16384
+      "flint:40b-a2b":
+        contextWindow: 131072
+        maxTokens: 16384
