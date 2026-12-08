@@ -10,8 +10,9 @@ Move OMP conversations running in live (not exited) Zellij sessions into Herdr, 
 only those in the named sessions. Each agent is stopped, its Zellij pane is closed
 when OMP was the pane's own command (a shell hosting OMP stays open), and the
 conversation resumes with `omp --restore` in the Herdr workspace labelled after the
-Zellij session: its root pane when the workspace is new, otherwise a new tab. A turn
-interrupted by the move continues in Herdr.
+Zellij session: its root pane when the workspace is new, otherwise a new tab. New
+workspaces created by zth also get a LazyGit tab. A turn interrupted by the move
+continues in Herdr.
 
 Rerunning is safe: a moved agent no longer runs in Zellij, so it is not found again.
 A move cut short after stopping the agent is finished by the next run.
@@ -83,7 +84,7 @@ forget_pending() {
 
 # Resume one stopped conversation in Herdr; returns non-zero when Herdr has not confirmed it.
 launch() {
-    local path="$1" cwd="$2" label="$3" workspace created pane
+    local path="$1" cwd="$2" label="$3" workspace created pane lazygit_pane
     workspace="$(herdr_call workspace list | jq -r --arg label "$label" \
         'first(.result.workspaces[] | select(.label == $label) | .workspace_id) // empty')" || return 1
     if [[ -z "$workspace" ]]; then
@@ -93,6 +94,14 @@ launch() {
     fi
     pane="$(jq -r '.result.root_pane.pane_id' <<<"$created")"
     herdr_call pane run "$pane" "omp --restore $(printf '%q' "$path")" >/dev/null || return 1
+    if [[ -z "$workspace" ]]; then
+        if ! workspace="$(jq -er '.result.workspace.workspace_id' <<<"$created")" ||
+            ! lazygit_pane="$(herdr_call tab create --workspace "$workspace" --cwd "$cwd" --label LazyGit --no-focus |
+                jq -er '.result.root_pane.pane_id')" ||
+            ! herdr_call pane run "$lazygit_pane" lazygit >/dev/null; then
+            printf '  could not set up LazyGit tab in Herdr workspace %s; continuing conversation move\n' "$label" >&2
+        fi
+    fi
     for _ in $(seq 60); do
         if in_herdr "$path"; then
             printf '  resumed in Herdr pane %s (workspace %s)\n' "$pane" "$label"
