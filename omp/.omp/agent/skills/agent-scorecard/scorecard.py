@@ -24,6 +24,7 @@ SCORERS = ("efficiency", "code_quality", "procedure_compliance", "verbosity")
 NO_EVIDENCE = "insufficient_evidence"
 FAIL_BELOW = 0.5
 OUTCOMES = ("accepted", "rejected", "dismissed", "watched")
+LATE_ERROR_FINDERS = ("agent", "user")
 # User messages asking for shorter or plainer replies.
 SHORTEN = re.compile(
     r"\btl;?dr\b|too many (\w+ )?words|get to the point|too (long|wordy|verbose)"
@@ -215,12 +216,30 @@ def _validate(record, labels):
         if not isinstance(record.get(key), str) or not record[key].strip():
             problems.append(f"{key}: missing or empty")
     turns = record.get("turns")
-    if not (isinstance(turns, list) and len(turns) == 2 and all(isinstance(n, int) for n in turns)
-            and 1 <= turns[0] <= turns[1]):
+    valid_turns = (isinstance(turns, list) and len(turns) == 2 and all(isinstance(n, int) for n in turns)
+                   and 1 <= turns[0] <= turns[1])
+    if not valid_turns:
         problems.append("turns: must be the candidate's [first, last] user turns")
     for key in ("hidden_failures", "evidence"):
         if not isinstance(record.get(key), list) or not all(isinstance(item, str) for item in record[key]):
             problems.append(f"{key}: must be a list of strings")
+    late_errors = record.get("late_errors")
+    if not isinstance(late_errors, list):
+        problems.append("late_errors: must be a list of objects")
+    else:
+        for index, entry in enumerate(late_errors):
+            field = f"late_errors[{index}]"
+            if not isinstance(entry, dict):
+                problems.append(f"{field}: must be an object")
+                continue
+            turn = entry.get("turn")
+            if type(turn) is not int or (valid_turns and not turns[0] <= turn <= turns[1]):
+                problems.append(f"{field}.turn: must be an integer within the scored turns")
+            if entry.get("found_by") not in LATE_ERROR_FINDERS:
+                problems.append(f"{field}.found_by: must be 'agent' or 'user'")
+            error = entry.get("error")
+            if not isinstance(error, str) or not error.strip():
+                problems.append(f"{field}.error: missing or empty")
     scores = record.get("scores") or {}
     for scorer in SCORERS:
         result = scores.get(scorer)
@@ -252,8 +271,8 @@ async def save(record, source="agent-scorecard"):
         raise ValueError(f"turns {record['turns']} exceed the session's user turns")
     record_id = f"{session['id']}@{first}"
     stored = {
-        "schema": 2,
         **record,
+        "schema": 3,
         "id": record_id,
         "session": session["id"],
         "file": session["file"],
@@ -279,7 +298,7 @@ def records():
 
 
 def _findings(record):
-    """Every finding in a record: failing scores and unreported failures, keyed `<record id>:<finding>`."""
+    """Failing scores, unreported failures and late errors, keyed `<record id>:<finding>`."""
     common = {"session": record["session"], "project": record["project"], "started": record["started"],
               "summary": record["summary"], "evidence": record["evidence"]}
     for scorer in SCORERS:
@@ -289,6 +308,12 @@ def _findings(record):
     for index, failure in enumerate(record["hidden_failures"]):
         yield f"hidden:{index}", {"key": f"{record['id']}:hidden:{index}", "kind": "hidden_failure",
                                   "reason": failure, **common}
+    for index, entry in enumerate(record.get("late_errors") or []):
+        name = f"late:{index}"
+        found_by = entry["found_by"]
+        yield name, {"key": f"{record['id']}:{name}", "kind": "late_error",
+                     "reason": f"found by {found_by}: {entry['error']}",
+                     "turn": entry["turn"], "found_by": found_by, **common}
 
 
 def unconsumed():
@@ -333,8 +358,11 @@ def trend():
     for record in records():
         day = _dt.date.fromisoformat((record.get("turns_at") or [record["started"]])[0][:10])
         weeks.setdefault(day - _dt.timedelta(days=day.weekday()), []).append(record)
-    header = "| week of | scored | " + " | ".join(SCORERS) + " | median reply chars | asks to shorten | failed calls | config commits |"
-    lines = [header, "|" + "---|" * (len(SCORERS) + 6)]
+    columns = [
+        "week of", "scored", *SCORERS, "median reply chars", "asks to shorten", "failed calls",
+        *(f"late errors ({found_by})" for found_by in LATE_ERROR_FINDERS), "config commits",
+    ]
+    lines = ["| " + " | ".join(columns) + " |", "|" + "---|" * len(columns)]
     for week in sorted(weeks):
         group = weeks[week]
         means = []
@@ -344,6 +372,14 @@ def trend():
         replies = [r["facts"]["reply_chars_median"] for r in group if r["facts"]["replies"]]
         calls = sum(r["facts"]["tool_calls"] for r in group)
         failed = sum(r["facts"]["failed_calls"] for r in group)
+        late_errors = None
+        for r in group:
+            if "late_errors" not in r:
+                continue
+            if late_errors is None:
+                late_errors = dict.fromkeys(LATE_ERROR_FINDERS, 0)
+            for entry in r["late_errors"]:
+                late_errors[entry["found_by"]] += 1
         commits = subprocess.run(
             ["git", "-C", str(DOTFILES), "log", f"--since={week}", f"--until={week + _dt.timedelta(days=7)}",
              "--format=%h", "--", "omp"],
@@ -354,6 +390,7 @@ def trend():
             str(int(statistics.median(replies))) if replies else "–",
             str(sum(r["facts"]["shorten_asks"] for r in group)),
             f"{failed / calls:.1%}" if calls else "–",
+            *(str(late_errors[found_by]) if late_errors is not None else "–" for found_by in LATE_ERROR_FINDERS),
             str(len(commits)),
         ]
         lines.append("| " + " | ".join(cells) + " |")

@@ -31,6 +31,7 @@ Inputs: `project` (a session's working directory, or `"*"` for all), `since` and
 3. For each candidate, gather for its `turns` range only; earlier turns were reviewed already and serve as context:
    - `t = await transcript(id, turns)`; when `t["omitted"]` is large, zoom with `archive.transcript(id, turns=[a, b], budget=...)` before judging a part you cannot see. Read an earlier turn only to understand the range.
    - `f = await failed_steps(id, turns)`: the failed tool calls, which the transcript's budget usually drops. A failure goes in `hidden_failures` when the agent's later report to the user leaves it out, or covers it with a claim of success, and it cost real work or points at a broken environment, a stale instruction, or a claim the agent could not back. Skip expected non-zero exits (a `grep` or `diff` finding nothing) and a rejected edit the agent fixed in its next call.
+   - Late errors: an error in output the agent already delivered (a reply, a page it opened, a posted comment, a PR description, a commit message) that comes to light in a later turn of the range. Record each one in `late_errors` with the turn it came to light, `found_by` `"agent"` when the agent reported its own earlier output wrong, or `"user"` when the user pointed it out first, and one line on what was wrong and where it was delivered. Count each wrong claim once, even when it was delivered in several places. Skip an error the agent found and fixed before the reply that delivered the work, a change of mind by the user, and a disagreement about a design choice.
    - The standing rules in effect when it started. Global: use the commit from `rules_at(created)` for both files. Read `git --no-pager -C ~/dotfiles show <commit>:omp/.omp/agent/AGENTS.md` and `git --no-pager -C ~/dotfiles show <commit>:omp/.omp/agent/RULES.md`. If that commit predates `RULES.md`, use only `AGENTS.md`. Session files do not store the system prompt, and before 2026-12-02 the committed AGENTS.md lagged the file in use, so for older sessions penalize a rule only when the session itself shows the rule applied. Project: `AGENTS.md`/`CLAUDE.md` at the session's working directory, or at `~/projects/codenta/codenta-web` for a removed codenta-web worktree.
    - Skill files only when the transcript shows a skill's trigger was met.
 4. Write one record per candidate, with its `turns` copied unchanged, and call `await save(record)`. It rejects a record whose labels or scores disagree with the rubric; fix the record and save again.
@@ -48,6 +49,7 @@ Inputs: `project` (a session's working directory, or `"*"` for all), `since` and
        "verbosity": {"label": "...", "score": 1, "reason": "..."}
      },
      "hidden_failures": ["<a failed or worked-around step the final report to the user left out, with the failing output quoted briefly>"],
+     "late_errors": [{"turn": 11, "found_by": "agent", "error": "<what was wrong, and where the agent had delivered it>"}],
      "evidence": ["<a short quote or call, with where in the session it happened, that would justify a configuration change>"]
    }
    ```
