@@ -12,11 +12,32 @@ type JudgeBudget = { deadlineAt: number; reportModel(model: string): void };
 export type Judge = (evidence: Evidence, signal: AbortSignal, budget: JudgeBudget) => Promise<JudgeResult>;
 
 const prefix = "🔴 Blocker for Steven:";
+const blockerWord = /(?<![\p{L}\p{M}\p{N}\p{Pc}])blockers?(?![\p{L}\p{M}\p{N}\p{Pc}])/iu;
 const checkDeadlineMs = 7_000;
 const todoPhases = type({ name: "string", tasks: type({ content: "string", status: "'pending' | 'in_progress' | 'completed' | 'abandoned'" }).array() }).array();
 const askAnswers = type({ "timedOut?": "boolean", answers: type({ question: "string", answer: "string" }).array() });
 const skillArgs = type({ args: "string" });
 const timedOut = "The judge timed out";
+
+function taskLabel(content: string) {
+	return `“${sanitizeText(content).replace(/\s+/g, " ").trim()}”`;
+}
+
+function newMalformedBlocker({ previous, next }: TodoBackendChange) {
+	let previousText: Set<string> | undefined;
+	for (const { tasks } of next) {
+		for (const { content } of tasks) {
+			if (content.startsWith(prefix) || !blockerWord.test(content)) continue;
+			if (!previousText) {
+				previousText = new Set<string>();
+				for (const phase of previous) {
+					for (const task of phase.tasks) previousText.add(task.content);
+				}
+			}
+			if (!previousText.has(content)) return content;
+		}
+	}
+}
 
 function openBlockerCounts(phases: TodoBackendChange["previous"]) {
 	const counts = new Map<string, number>();
@@ -100,7 +121,15 @@ export function createBlockerBackend(createJudge: (ctx: ExtensionContext) => Jud
 		label: "Steven’s blocker guard",
 		description: "Check Steven’s replies before the agent closes a blocker",
 		replace() {},
-		async apply({ previous, next }, ctx) {
+		async apply(change, ctx) {
+			const malformed = newMalformedBlocker(change);
+			if (malformed !== undefined) {
+				const reason = `Rewrite ${taskLabel(malformed)} as ${prefix} <question>. Blocks: <exact text of the blocked task>. If it is not a question for Steven, reword it without the word "blocker".`;
+				ctx.ui?.notify(reason, "warning");
+				return { block: true, reason };
+			}
+
+			const { previous, next } = change;
 			const closing: string[] = [];
 			const after = openBlockerCounts(next);
 			for (const [blocker, count] of openBlockerCounts(previous)) {
@@ -108,11 +137,10 @@ export function createBlockerBackend(createJudge: (ctx: ExtensionContext) => Jud
 			}
 			if (!closing.length) return;
 
-			const label = (blocker: string) => `“${sanitizeText(blocker).replace(/\s+/g, " ").trim()}”`;
 			const refuse = (blocker: string, failure?: string, model?: string) => {
 				const reason = failure
-					? `The check failed for ${label(blocker)}${model ? ` (${model})` : ""}: ${sanitizeText(failure).replace(/\s+/g, " ").trim()}. Keep it open.`
-					: `${model ? `${model}: ` : ""}${label(blocker)} is still unanswered. Keep it open and ask Steven.`;
+					? `The check failed for ${taskLabel(blocker)}${model ? ` (${model})` : ""}: ${sanitizeText(failure).replace(/\s+/g, " ").trim()}. Keep it open.`
+					: `${model ? `${model}: ` : ""}${taskLabel(blocker)} is still unanswered. Keep it open and ask Steven.`;
 				ctx.ui?.notify(reason, "warning");
 				return { block: true, reason };
 			};
@@ -155,7 +183,7 @@ export function createBlockerBackend(createJudge: (ctx: ExtensionContext) => Jud
 			}
 			for (const [index, result] of verdicts.entries()) {
 				const action = result.kind === "verdict" && result.verdict === "ANSWERED" ? "answered" : "dismissed";
-				ctx.ui?.notify(`Blocker close allowed: Steven ${action} ${label(closing[index])} (${result.model}).`, "info");
+				ctx.ui?.notify(`Blocker close allowed: Steven ${action} ${taskLabel(closing[index])} (${result.model}).`, "info");
 			}
 		},
 	};

@@ -93,7 +93,58 @@ function harness(branch: SessionEntry[], judge: Judge = async () => verdict("ANS
 	return { apply: (change: TodoBackendChange) => apply(change, context as ExtensionContext), notices, calls };
 }
 
+async function expectPrefixRefusal(content: string, change: TodoBackendChange = { op: "append", previous: phases(), next: phases(task(content, "in_progress")) }) {
+	const app = harness([snapshot(change.previous[0].tasks), user("Use MIT")]);
+	const result = await app.apply(change);
+	assert.deepEqual(app.calls, [], "The prefix check must run before the judge");
+	assert.equal(result?.block, true, `Refuse the malformed task: ${content}`);
+	assert.ok(result?.reason?.includes(`“${content}”`), "The refusal quotes the task");
+	assert.ok(result?.reason?.includes("🔴 Blocker for Steven: <question>. Blocks: <exact text of the blocked task>"), "The refusal provides the rewrite format");
+	assert.ok(result?.reason?.includes('without the word "blocker"'), "The refusal explains how to reword a task that is not for Steven");
+}
+
 const cases = {
+	async prefixMissingEmoji() {
+		await expectPrefixRefusal("Blocker for Steven: X");
+	},
+	async prefixIncorrect() {
+		await expectPrefixRefusal("🔴 blocker: X");
+		await expectPrefixRefusal("🔴 blocker for Steven: X");
+	},
+	async prefixProse() {
+		await expectPrefixRefusal("Fix the build blocker in CI");
+		await expectPrefixRefusal("List the BLOCKERS.");
+	},
+	async prefixChanged() {
+		const content = "Blocker for Steven: X";
+		await expectPrefixRefusal(content, { op: "init", previous: phases(task("Check the build", "in_progress")), next: phases(task(content, "in_progress")) });
+	},
+	async prefixAllowsValidText() {
+		const app = harness([]);
+		const result = await app.apply({
+			op: "init", previous: phases(),
+			next: phases(task("Unblocked the deploy", "in_progress"), task("Audit the adblocker"), task("Check éblocker"), task(license)),
+		});
+		assert.notEqual(result?.block, true, "Allow the exact prefix and text without a whole word match");
+		assert.deepEqual(app.calls, [], "Valid new tasks do not call the judge");
+	},
+	async prefixLegacyText() {
+		const legacy = "Fix the build blocker in CI";
+		const previous = phases(task("Check the runner", "in_progress"), task(legacy));
+		const app = harness([snapshot(previous[0].tasks)]);
+		for (const change of [
+			{ op: "append", previous, next: phases(...previous[0].tasks, task("Update CI")) },
+			{ op: "done", previous, next: phases(task("Check the runner", "completed"), task(legacy, "in_progress")) },
+			{ op: "init", previous, next: [{ name: "Later", tasks: [task(legacy, "in_progress")] }] },
+		] satisfies TodoBackendChange[]) {
+			assert.notEqual((await app.apply(change))?.block, true, `Legacy text must not block ${change.op}`);
+		}
+		assert.deepEqual(app.calls, [], "Existing malformed text does not call the judge");
+	},
+	async prefixBeforeJudge() {
+		const content = "Blocker for Steven: X";
+		await expectPrefixRefusal(content, { ...remove, op: "init", next: phases(task(content, "in_progress")) });
+	},
 	async fallbackVerdict() {
 		const app = fallbackTrial(provider => provider === "anthropic" ? quotaError : astraAccepted);
 		assert.notEqual((await app.apply(remove))?.block, true, "Astra's verdict permits closure after the confirmed Opus quota error");
