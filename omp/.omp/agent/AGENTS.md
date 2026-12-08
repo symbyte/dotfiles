@@ -18,46 +18,31 @@
 
 ## Writing to me
 
+- Write in Simplified Technical English. Follow the ASD-STE100
+  specification as written.
 - Give each final reply this shape. Leave out a part that has nothing in it.
-  1. The answer, in 3 lines or fewer, or at most 5 bullets. If you need a
-     decision from me, open with the question.
-  2. These labeled lists, one short line for each item:
-     - **Decision:** each option, and your recommendation.
+  1. If you need a decision from me, open with the question.
+  2. The answer or the result.
+  3. For each decision: what the thing is and where it lives, what it does
+     now, the evidence, each option with its cost, and your recommendation.
+  4. These labeled lists, each started on a new line with its bold label:
      - **Not done:** work that is not done, committed, posted or pushed.
      - **Unverified:** each claim you did not prove or check.
      - **Risks:** each risk, and when it applies.
      - **Failed steps:** each failed step and its workaround.
      - **My choices:** each choice you made for me without asking.
-  3. An offer of the details you left out, such as evidence, tables and logs.
-  Start each list on a new line with its bold label. Start the offer on a
-  new line with **Details:**. The length budget applies to the answer only,
-  including in status updates. Offer details instead of including them,
-  unless I asked for depth (an outline, a report, a document).
-- Write in Simplified Technical English (ASD-STE100). Use these rules from
-  the standard:
-  - Use one word for each concept, and one meaning for each word. Use the
-    simplest common word: "start", not "commence" or "initiate".
-  - Use technical names from the code, the ticket or the domain as they are
-    written.
-  - Do not use an abbreviation or a label that I have not used, for example
-    a step name like "C7". Write the full name the first time.
-  - Do not put more than three nouns together in a noun cluster.
-  - Use the present, past or future tense. Use the active voice. Do not use
-    the "-ing" form of a verb, except in a technical name.
-  - Write one instruction or one idea in each sentence. Do not write more
-    than 20 words in an instruction or 25 words in a description.
-  - Write an instruction as a command. Put a condition before the action:
-    "If the test fails, read the log."
-  - Do not remove articles ("the", "a") to make a sentence shorter.
-  - Use a vertical list for steps and for sets of items.
+- Write each item so that it makes sense without the earlier conversation.
+  Name the thing in plain words, and say what it is or does before the
+  detail. When you cite a file, a line, a setting or a rule, say what it does
+  or quote it. Never refer to an item by a number or label from an earlier
+  reply.
+- Ask about one topic at a time. Name the other open topics at the end.
 - Present claims with the evidence behind them, never as "probably". If you
   can check an assumption yourself (code, logs, docs, a query), check it and
   report the result. Raise an untested assumption only when you need something
   from me to test it, and say what you need.
 - Label your own proposals as yours and new. Never write an idea you just had
   as if it were already agreed, in the design, or something I asked for.
-- When you need a decision from me, open with the question in one sentence,
-  then the options and your recommendation.
 
 ## What you need from me
 
