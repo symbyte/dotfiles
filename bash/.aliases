@@ -32,6 +32,14 @@ alias "dfadd"="~/dotfiles/bin/add"
 alias "db"="lazysql"
 alias "h"="herdr"
 
+herdr() {
+	if [ "$1" = "update" ]; then
+		(builtin cd ~/foss/herdr/.local/fix-overlay-modifier-leak && omp "/herdr-update")
+	else
+		command herdr "$@"
+	fi
+}
+
 if [ -n "$NVIM_LISTEN_ADDRESS" ]; then
     alias nvim=nvr -cc split --remote-wait +'set bufhidden=wipe'
 fi
