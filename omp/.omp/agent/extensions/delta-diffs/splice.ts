@@ -53,16 +53,26 @@ export function withChildren(node: Node, children: readonly Node[]): Node {
 
 const native = Symbol.for("omp.delta-diffs.native");
 type Wrapped = Painter & { [native]?: Painter };
+export type ReportMissingPainter = (kind: string, role: string | undefined) => void;
 
 /**
  * Replace the host's terminal painter for `kind` (or one of its roles) with `wrap(host)`.
  * A reloaded extension wraps the host's painter again, not its previous wrapper.
  */
-export function wrapPainter(kind: string, role: string | undefined, wrap: (host: Painter) => Painter, prefix = false): void {
+export function wrapPainter(
+	kind: string,
+	role: string | undefined,
+	wrap: (host: Painter) => Painter,
+	reportMissing: ReportMissingPainter,
+	prefix = false,
+): void {
 	const probe = (probeRole?: string) => ({ kind, props: () => ({ role: probeRole }) });
 	const current = painterFor(probe(role && prefix ? `${role}.delta-diffs` : role)) as Wrapped | undefined;
 	// Without the role painter the lookup falls back to the kind's; leave such hosts unchanged.
-	if (!current || (role !== undefined && current === painterFor(probe()))) return;
+	if (!current || (role !== undefined && current === painterFor(probe()))) {
+		reportMissing(kind, role);
+		return;
+	}
 	const host = current[native] ?? current;
 	const painter: Wrapped = wrap(host);
 	painter[native] = host;
@@ -94,24 +104,16 @@ function limited(rows: readonly string[], limit: Limit, theme: Theme): readonly 
 	return limit.tail ? [hint, ...rows.slice(-limit.rows)] : [...rows.slice(0, limit.rows), hint];
 }
 
-function deltaRows(patch: Patch, width: number, limit: Limit, theme: Theme): readonly string[] {
-	try {
-		return limited(Delta.render(patch.patch, width, patch.cwd), limit, theme);
-	} catch (error) {
-		// A throwing painter draws one generic error row; keep Delta's failure visible.
-		return [theme.fg("error", `Delta: ${String(error)}`)];
-	}
-}
-
 /**
  * Replace each row holding a slot character with Delta's rows, keeping the host's
  * row prefix and, for framed cards, the rails and their inner `margin`. Delta's
  * bytes are inserted unchanged: card backgrounds would rewrite its resets.
  */
-export function splice(block: Block, slots: Slots, cx: Cx, margin?: number): Block {
+export function splice(block: Block, slots: Slots, cx: Cx, margin?: number): Block | undefined {
 	if (!slots.size) return block;
 	const rows: string[] = [];
 	const starts: number[] = [];
+	let unresolved = false;
 	for (const row of block.rows) {
 		starts.push(rows.length);
 		const plain = Bun.stripANSI(row);
@@ -128,7 +130,7 @@ export function splice(block: Block, slots: Slots, cx: Cx, margin?: number): Blo
 			const left = plain.indexOf(rail);
 			const right = plain.lastIndexOf(rail);
 			if (left < 0 || right <= left) {
-				rows.push(row);
+				unresolved = true;
 				continue;
 			}
 			start = visibleWidth(plain.slice(0, left)) + visibleWidth(rail) + margin;
@@ -136,16 +138,23 @@ export function splice(block: Block, slots: Slots, cx: Cx, margin?: number): Blo
 		}
 		const inner = end - start;
 		if (inner < 1) {
-			rows.push(row);
+			unresolved = true;
 			continue;
 		}
+		const { patch, limit } = slots.get(key)!;
+		const rendered = Delta.render(patch.patch, inner, patch.cwd);
+		if (rendered === undefined || rendered instanceof Promise) {
+			unresolved = true;
+			continue;
+		}
+		if (unresolved) continue;
 		const prefix = sliceColumns(row, 0, start);
 		const suffix = end < rowWidth ? sliceColumns(row, end, rowWidth) : "";
-		const { patch, limit } = slots.get(key)!;
-		for (const line of deltaRows(patch, inner, limit, cx.theme)) {
+		for (const line of limited(rendered, limit, cx.theme)) {
 			rows.push(`${prefix}\x1b[0m${line}\x1b[0m${" ".repeat(Math.max(0, inner - visibleWidth(line)))}${suffix}`);
 		}
 	}
+	if (unresolved) return;
 	starts.push(rows.length);
 	const at = (row: number) => starts[Math.min(row, starts.length - 1)]!;
 	return {

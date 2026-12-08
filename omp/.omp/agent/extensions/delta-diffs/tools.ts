@@ -10,6 +10,7 @@ import {
 	type Node,
 	type Painter,
 	type Props,
+	type ReportMissingPainter,
 	type Slots,
 } from "./splice";
 
@@ -156,10 +157,10 @@ function paintTool(host: Painter): Painter {
 		// Compact (presenter) rows and height-bounded previews draw no body.
 		if (!term || !adapter || term.compact || cx.height !== undefined) return host(node, cx);
 		const adapted = adapter.adapt(node, props, term);
-		return adapted ? splice(host(adapted[0], cx), adapted[1], cx, adapter.margin) : host(node, cx);
+		return (adapted ? splice(host(adapted[0], cx), adapted[1], cx, adapter.margin) : undefined) ?? host(node, cx);
 	};
 }
 
-export function installToolDiffs(): void {
-	wrapPainter("tool", "omp.tool", paintTool, true);
+export function installToolDiffs(reportMissing: ReportMissingPainter): void {
+	wrapPainter("tool", "omp.tool", paintTool, reportMissing, true);
 }

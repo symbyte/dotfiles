@@ -1,5 +1,5 @@
 import { Lexer, type Token } from "marked";
-import { Limit, slot, splice, withChildren, withProps, wrapPainter, type Node, type Painter, type Props, type Slots } from "./splice";
+import { Limit, slot, splice, withChildren, withProps, wrapPainter, type Node, type Painter, type Props, type ReportMissingPainter, type Slots } from "./splice";
 
 type Fence = { lang: string; text: string; diff: boolean };
 type Opener = { index: number; prefix: string; marker: string };
@@ -101,7 +101,7 @@ function paintMarkdown(host: Painter): Painter {
 	return (node, cx) => {
 		const slots: Slots = new Map();
 		const props = withPlaceholders(node.props(), slots);
-		return props ? splice(host(withProps(node, props), cx), slots, cx) : host(node, cx);
+		return (props ? splice(host(withProps(node, props), cx), slots, cx) : undefined) ?? host(node, cx);
 	};
 }
 
@@ -111,12 +111,12 @@ function paintReply(host: Painter): Painter {
 	return (node, cx) => {
 		const slots: Slots = new Map();
 		const replaced = rewrite(node, slots);
-		return replaced ? splice(host(replaced, cx), slots, cx) : host(node, cx);
+		return (replaced ? splice(host(replaced, cx), slots, cx) : undefined) ?? host(node, cx);
 	};
 }
 
-export function installMarkdownDiffs(): void {
-	wrapPainter("md", undefined, paintMarkdown);
-	wrapPainter("col", "omp.assistant", paintReply);
-	wrapPainter("col", "omp.assistant.rewound", paintReply);
+export function installMarkdownDiffs(reportMissing: ReportMissingPainter): void {
+	wrapPainter("md", undefined, paintMarkdown, reportMissing);
+	wrapPainter("col", "omp.assistant", paintReply, reportMissing);
+	wrapPainter("col", "omp.assistant.rewound", paintReply, reportMissing);
 }

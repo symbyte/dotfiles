@@ -10,8 +10,6 @@ import { installToolDiffs, setWritePatch } from "./tools";
 // registerTool renderers replace a whole card, assistant text renderers return
 // Markdown. These adapters wrap terminal painters only; tools, provider messages,
 // Tern's native view and the Git staging viewer stay intact.
-installToolDiffs();
-installMarkdownDiffs();
 
 type WriteSnapshot = { path: string; inputPath: string; oldText: string | undefined; cwd: string };
 
@@ -30,7 +28,12 @@ export default function deltaDiffs(pi: ExtensionAPI): void {
 	const writes = new Map<string, WriteSnapshot>();
 
 	pi.on("session_start", (_event, ctx) => {
-		if (ctx.mode === "tui") Delta.cwd = ctx.cwd;
+		if (ctx.mode === "tui") {
+			Delta.cwd = ctx.cwd;
+			const reportMissing = (kind: string, role?: string) => pi.logger.warn("Delta diff painter is not registered", { kind, role });
+			installToolDiffs(reportMissing);
+			installMarkdownDiffs(reportMissing);
+		}
 		restoreWrites(ctx);
 	});
 	pi.on("session_switch", (_event, ctx) => restoreWrites(ctx));
