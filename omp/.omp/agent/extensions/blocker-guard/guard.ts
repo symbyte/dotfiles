@@ -6,16 +6,17 @@ import { isRecord, sanitizeText } from "@oh-my-pi/pi-utils";
 
 type Evidence = { question: string; messages: string[] };
 export type JudgeVerdict = "ANSWERED" | "NOT_ANSWERED" | "DISMISSED";
-type CheckFailed = { kind: "check_failed"; reason: string; retryable: boolean };
-export type JudgeResult = { kind: "verdict"; verdict: JudgeVerdict } | CheckFailed;
-export type Judge = (evidence: Evidence, signal: AbortSignal) => Promise<JudgeResult>;
+type CheckFailed = { kind: "check_failed"; reason: string; retry: "none" | "same-model" | "usage-limit"; model?: string };
+export type JudgeResult = { kind: "verdict"; verdict: JudgeVerdict; model: string } | CheckFailed;
+type JudgeBudget = { deadlineAt: number; reportModel(model: string): void };
+export type Judge = (evidence: Evidence, signal: AbortSignal, budget: JudgeBudget) => Promise<JudgeResult>;
 
 const prefix = "🔴 Blocker for Steven:";
 const checkDeadlineMs = 7_000;
 const todoPhases = type({ name: "string", tasks: type({ content: "string", status: "'pending' | 'in_progress' | 'completed' | 'abandoned'" }).array() }).array();
 const askAnswers = type({ "timedOut?": "boolean", answers: type({ question: "string", answer: "string" }).array() });
 const skillArgs = type({ args: "string" });
-const timedOut: CheckFailed = { kind: "check_failed", reason: "The judge timed out", retryable: false };
+const timedOut = "The judge timed out";
 
 function openBlockerCounts(phases: TodoBackendChange["previous"]) {
 	const counts = new Map<string, number>();
@@ -77,20 +78,20 @@ function operatorText(entry: SessionEntry) {
 	return (Array.isArray(content) ? content.flatMap(part => part.type === "text" ? [part.text] : []).join("\n") : content).trim();
 }
 
-async function judgeOnce(judge: Judge, evidence: Evidence, signal: AbortSignal): Promise<JudgeResult> {
+async function judgeOnce(judge: Judge, evidence: Evidence, signal: AbortSignal, budget: JudgeBudget): Promise<JudgeResult> {
 	try {
-		return await judge(evidence, signal);
+		return await judge(evidence, signal, budget);
 	} catch (error) {
-		return { kind: "check_failed", reason: error instanceof Error ? error.message : String(error), retryable: true };
+		return { kind: "check_failed", reason: error instanceof Error ? error.message : String(error), retry: "same-model" };
 	}
 }
 
-async function judgeWithRetry(judge: Judge, evidence: Evidence, signal: AbortSignal, deadlineAt: number) {
+async function judgeWithRetry(judge: Judge, evidence: Evidence, signal: AbortSignal, budget: JudgeBudget) {
 	const started = performance.now();
-	const result = await judgeOnce(judge, evidence, signal);
+	const result = await judgeOnce(judge, evidence, signal, budget);
 	const finished = performance.now();
-	if (result.kind !== "check_failed" || !result.retryable || signal.aborted || deadlineAt - finished <= finished - started) return result;
-	return judgeOnce(judge, evidence, signal);
+	if (result.kind !== "check_failed" || result.retry !== "same-model" || signal.aborted || budget.deadlineAt - finished <= finished - started) return result;
+	return judgeOnce(judge, evidence, signal, budget);
 }
 
 export function createBlockerBackend(createJudge: (ctx: ExtensionContext) => Judge): TodoBackendDefinition {
@@ -108,10 +109,10 @@ export function createBlockerBackend(createJudge: (ctx: ExtensionContext) => Jud
 			if (!closing.length) return;
 
 			const label = (blocker: string) => `“${sanitizeText(blocker).replace(/\s+/g, " ").trim()}”`;
-			const refuse = (blocker: string, failure?: CheckFailed) => {
+			const refuse = (blocker: string, failure?: string, model?: string) => {
 				const reason = failure
-					? `The check failed for ${label(blocker)}: ${sanitizeText(failure.reason).replace(/\s+/g, " ").trim()}. Keep it open.`
-					: `${label(blocker)} is still unanswered. Keep it open and ask Steven.`;
+					? `The check failed for ${label(blocker)}${model ? ` (${model})` : ""}: ${sanitizeText(failure).replace(/\s+/g, " ").trim()}. Keep it open.`
+					: `${model ? `${model}: ` : ""}${label(blocker)} is still unanswered. Keep it open and ask Steven.`;
 				ctx.ui?.notify(reason, "warning");
 				return { block: true, reason };
 			};
@@ -120,34 +121,41 @@ export function createBlockerBackend(createJudge: (ctx: ExtensionContext) => Jud
 			const signal = AbortSignal.timeout(checkDeadlineMs);
 			const branch = ctx.sessionManager.getBranch();
 			const boundaries = creationBoundaries(branch, closing);
-			const checks = [];
+			const checks: { evidence: Evidence; model?: string; finished?: boolean }[] = [];
 			for (const blocker of closing) {
 				const boundary = boundaries.get(blocker);
-				if (boundary === undefined) return refuse(blocker, { kind: "check_failed", reason: "No unambiguous creation snapshot on this branch", retryable: false });
+				if (boundary === undefined) return refuse(blocker, "No unambiguous creation snapshot on this branch");
 				const messages: string[] = [];
 				for (let index = boundary + 1; index < branch.length; index++) {
 					const text = operatorText(branch[index]);
 					if (text) messages.push(text);
 				}
 				if (!messages.length) return refuse(blocker);
-				checks.push({ question: blocker.slice(prefix.length).trim(), messages });
+				checks.push({ evidence: { question: blocker.slice(prefix.length).trim(), messages } });
 			}
 
 			const judge = createJudge(ctx);
 			const deadline = Promise.withResolvers<undefined>();
 			signal.addEventListener("abort", () => deadline.resolve(undefined), { once: true });
 			const verdicts = await Promise.race([
-				Promise.all(checks.map(({ question, messages }) => judgeWithRetry(judge, { question, messages }, signal, deadlineAt))),
+				Promise.all(checks.map(async check => {
+					const result = await judgeWithRetry(judge, check.evidence, signal, { deadlineAt, reportModel: model => { check.model = model; } });
+					check.finished = true;
+					return result;
+				})),
 				deadline.promise,
 			]);
-			if (!verdicts || signal.aborted || performance.now() >= deadlineAt) return refuse(closing[0], timedOut);
+			if (!verdicts || signal.aborted || performance.now() >= deadlineAt) {
+				const index = Math.max(0, checks.findIndex(check => !check.finished));
+				return refuse(closing[index], timedOut, checks[index].model);
+			}
 			for (const [index, result] of verdicts.entries()) {
-				if (result.kind === "check_failed") return refuse(closing[index], result);
-				if (result.verdict === "NOT_ANSWERED") return refuse(closing[index]);
+				if (result.kind === "check_failed") return refuse(closing[index], result.reason, result.model ?? checks[index].model);
+				if (result.verdict === "NOT_ANSWERED") return refuse(closing[index], undefined, result.model);
 			}
 			for (const [index, result] of verdicts.entries()) {
 				const action = result.kind === "verdict" && result.verdict === "ANSWERED" ? "answered" : "dismissed";
-				ctx.ui?.notify(`Blocker close allowed: Steven ${action} ${label(closing[index])}.`, "info");
+				ctx.ui?.notify(`Blocker close allowed: Steven ${action} ${label(closing[index])} (${result.model}).`, "info");
 			}
 		},
 	};

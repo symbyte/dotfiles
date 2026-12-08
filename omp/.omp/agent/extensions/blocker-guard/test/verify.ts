@@ -1,18 +1,18 @@
 import assert from "node:assert/strict";
-import type { AssistantMessage } from "@oh-my-pi/pi-ai";
+import type { AssistantMessage, Context } from "@oh-my-pi/pi-ai";
 import type { ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import type { TodoBackendChange } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/types";
 import type { SessionEntry } from "@oh-my-pi/pi-coding-agent/session/session-entries";
 import { createBlockerBackend, type Judge, type JudgeResult, type JudgeVerdict } from "../guard";
-import { opusJudge } from "../index";
+import { blockerJudge } from "../index";
 
 type Task = TodoBackendChange["previous"][number]["tasks"][number];
 const license = "🔴 Blocker for Steven: Which license?";
 const migration = "🔴 Blocker for Steven: When do we migrate?";
 const task = (content: string, status: Task["status"] = "pending"): Task => ({ content, status });
 const phases = (...tasks: Task[]): TodoBackendChange["previous"] => [{ name: "Work", tasks }];
-const verdict = (value: JudgeVerdict): JudgeResult => ({ kind: "verdict", verdict: value });
-const failed = (reason: string, retryable = false): JudgeResult => ({ kind: "check_failed", reason, retryable });
+const verdict = (value: JudgeVerdict, model = "Opus 5.5"): JudgeResult => ({ kind: "verdict", verdict: value, model });
+const failed = (reason: string, retryable = false): JudgeResult => ({ kind: "check_failed", reason, retry: retryable ? "same-model" : "none" });
 const remove: TodoBackendChange = { op: "rm", previous: phases(task(license)), next: phases() };
 
 function snapshot(tasks: Task[], op = "init", isError = false): SessionEntry {
@@ -35,6 +35,49 @@ function skill(args: string, attribution: "user" | "agent"): SessionEntry {
 	return { type: "custom_message", customType: "skill-prompt", attribution, content: "Expanded skill body, not written by Steven", details: { args } } as SessionEntry;
 }
 
+const quotaMessage = `429 {"type":"error","error":{"type":"rate_limit_error","message":"This request would exceed your account's rate limit. Please try again later."},"request_id":"req_011Chda6GP9jDyZiu6nnWEq3"} retry-after-ms=4819000`;
+const quotaError = {
+	role: "assistant", content: [], api: "anthropic-messages", provider: "anthropic", model: "claude-opus-5-5",
+	stopReason: "error", errorStatus: 429, errorMessage: quotaMessage,
+} as AssistantMessage;
+
+function fallbackTrial(respond: (provider: string) => AssistantMessage | Promise<AssistantMessage>, timing: { beforeFallback?: number; afterFallbackCredentials?: number } = {}) {
+	const calls: { provider: string; id: string; effort: string | undefined }[] = [];
+	const prompts: (Context["messages"][number]["content"] | undefined)[] = [];
+	const requestSignals: (AbortSignal | undefined)[] = [];
+	const credentialCalls: string[] = [];
+	let sharedSignal: AbortSignal | undefined;
+	let budgetForTrial: Parameters<Judge>[2];
+	const context = {
+		models: { resolve: (selector: string) => {
+			const [provider, id] = selector.split("/");
+			return { provider, id, api: provider === "anthropic" ? "anthropic-messages" : "openai-codex-responses" };
+		} },
+		modelRegistry: { getApiKey: async ({ provider }: { provider: string }) => {
+			credentialCalls.push(provider);
+			if (provider === "openai-codex" && timing.afterFallbackCredentials !== undefined) {
+				budgetForTrial.deadlineAt = performance.now() + timing.afterFallbackCredentials;
+			}
+			return "test-key";
+		} },
+		sessionManager: { getSessionId: () => "verify" },
+	} as ExtensionContext;
+	const judge = blockerJudge(context, async (model, request, options) => {
+		calls.push({ provider: model.provider, id: model.id, effort: options?.reasoning });
+		prompts.push(request.messages[0]?.content);
+		requestSignals.push(options?.signal);
+		return structuredClone(await respond(model.provider));
+	});
+	const app = harness([snapshot([task(license)]), user("MIT")], (evidence, signal, budget) => {
+		sharedSignal = signal;
+		budgetForTrial = timing.beforeFallback === undefined ? budget : { ...budget, deadlineAt: performance.now() + timing.beforeFallback };
+		return judge(evidence, signal, budgetForTrial);
+	});
+	return { ...app, modelCalls: calls, credentialCalls, prompts, requestSignals, get sharedSignal() { return sharedSignal; } };
+}
+
+const astraAccepted = { role: "assistant", content: [{ type: "text", text: "ANSWERED" }], stopReason: "stop" } as AssistantMessage;
+
 function harness(branch: SessionEntry[], judge: Judge = async () => verdict("ANSWERED")) {
 	const calls: Parameters<Judge>[0][] = [];
 	const notices: Parameters<ExtensionContext["ui"]["notify"]>[] = [];
@@ -42,15 +85,85 @@ function harness(branch: SessionEntry[], judge: Judge = async () => verdict("ANS
 		sessionManager: { getBranch: () => branch },
 		ui: { notify: (...args: Parameters<ExtensionContext["ui"]["notify"]>) => notices.push(args) },
 	} satisfies { sessionManager: Pick<ExtensionContext["sessionManager"], "getBranch">; ui: Pick<ExtensionContext["ui"], "notify"> };
-	const { apply } = createBlockerBackend(() => (evidence, signal) => {
+	const { apply } = createBlockerBackend(() => (evidence, signal, budget) => {
 		calls.push(evidence);
-		return judge(evidence, signal);
+		return judge(evidence, signal, budget);
 	});
 	assert.ok(apply);
 	return { apply: (change: TodoBackendChange) => apply(change, context as ExtensionContext), notices, calls };
 }
 
 const cases = {
+	async fallbackVerdict() {
+		const app = fallbackTrial(provider => provider === "anthropic" ? quotaError : astraAccepted);
+		assert.notEqual((await app.apply(remove))?.block, true, "Astra's verdict permits closure after the confirmed Opus quota error");
+		assert.deepEqual(app.modelCalls, [
+			{ provider: "anthropic", id: "claude-opus-5-5", effort: "low" },
+			{ provider: "openai-codex", id: "gpt-6.2-astra", effort: "low" },
+		]);
+		assert.ok(app.prompts[0], "Opus receives a prompt");
+		assert.equal(app.prompts[1], app.prompts[0], "Astra gets the byte-identical judge prompt");
+		assert.match(app.notices[0]?.[0] ?? "", /GPT-6\.2 Astra.*answered|answered.*GPT-6\.2 Astra/);
+	},
+	async fallbackRefusalVerdict() {
+		const app = fallbackTrial(provider => provider === "anthropic" ? quotaError : {
+			...astraAccepted, content: [{ type: "text", text: "NOT_ANSWERED" }],
+		});
+		const result = await app.apply(remove);
+		assert.equal(result?.block, true);
+		assert.match(result?.reason ?? "", /GPT-6\.2 Astra.*still unanswered/);
+		assert.match(app.notices[0]?.[0] ?? "", /GPT-6\.2 Astra.*still unanswered/);
+	},
+	async fallbackQuotaMetadata() {
+		const withRetryAfter = quotaMessage.replace("retry-after-ms=4819000", "retry-after-ms=1529000");
+		const withRequestId = quotaMessage.replace("req_011Chda6GP9jDyZiu6nnWEq3", "req_011Chda6GP9jD503nnWEq3");
+		for (const [name, errorMessage] of [
+			["retry after 1529 seconds", withRetryAfter],
+			["request ID containing 503", withRequestId],
+			["both", withRetryAfter.replace("req_011Chda6GP9jDyZiu6nnWEq3", "req_011Chda6GP9jD503nnWEq3")],
+		]) {
+			const app = fallbackTrial(provider => provider === "anthropic" ? { ...quotaError, errorMessage } : astraAccepted);
+			assert.notEqual((await app.apply(remove))?.block, true, `Quota metadata must not block fallback: ${name}`);
+			assert.deepEqual(app.modelCalls.map(call => call.provider), ["anthropic", "openai-codex"]);
+		}
+	},
+	async fallbackOtherError() {
+		for (const error of [
+			{ ...quotaError, errorStatus: 529, errorId: undefined, errorMessage: "Service overloaded" },
+			{ ...quotaError, errorId: undefined, errorMessage: "Too Many Requests" },
+			{ ...quotaError, errorId: 659456, errorMessage: "429 status code (no body)" },
+			{ ...quotaError, errorStatus: 503, errorMessage: `503 {"type":"error","error":{"type":"api_error","message":"Could not load quota information."}}` },
+		]) {
+			const app = fallbackTrial(provider => provider === "anthropic" ? error : astraAccepted);
+			const result = await app.apply(remove);
+			assert.equal(result?.block, true);
+			assert.ok(app.modelCalls.length > 0 && app.modelCalls.every(call => call.provider === "anthropic"), "A non-quota Opus failure must not call GPT");
+			assert.match(result?.reason ?? "", /Opus 5\.5/, "A refusal names the Opus judge");
+		}
+	},
+	async fallbackBudget() {
+		const app = fallbackTrial(provider => provider === "anthropic" ? quotaError : astraAccepted, { beforeFallback: 3_500 });
+		const result = await app.apply(remove);
+		assert.equal(result?.block, true);
+		assert.deepEqual(app.modelCalls.map(call => call.provider), ["anthropic"], "No GPT request or Opus retry without enough time to fall back");
+		assert.deepEqual(app.credentialCalls, ["anthropic"], "Do not resolve Astra credentials if the fallback cannot fit");
+		assert.match(result?.reason ?? "", /not enough time.*GPT-6\.2 Astra/i);
+	},
+	async fallbackCredentialBudget() {
+		const app = fallbackTrial(provider => provider === "anthropic" ? quotaError : astraAccepted, { afterFallbackCredentials: 3_500 });
+		const result = await app.apply(remove);
+		assert.equal(result?.block, true, "Astra may not start after its credential lookup spends the budget");
+		assert.deepEqual(app.credentialCalls, ["anthropic", "openai-codex"]);
+		assert.deepEqual(app.modelCalls.map(call => call.provider), ["anthropic"]);
+		assert.match(result?.reason ?? "", /not enough time.*GPT-6\.2 Astra/i);
+	},
+	async fallbackFailed() {
+		const app = fallbackTrial(provider => provider === "anthropic" ? quotaError : { ...astraAccepted, content: [], stopReason: "error", errorStatus: 503, errorMessage: "Fallback provider unavailable" });
+		const result = await app.apply(remove);
+		assert.equal(result?.block, true);
+		assert.deepEqual(app.modelCalls.map(call => call.provider), ["anthropic", "openai-codex"], "A failed fallback must not retry the model chain");
+		assert.match(result?.reason ?? "", /GPT-6\.2 Astra.*Fallback provider unavailable/);
+	},
 	async closures() {
 		const closes = [
 			{ name: "done completes the blocker", op: "done", next: phases(task(license, "completed")) },
@@ -160,11 +273,7 @@ const cases = {
 		assert.equal(exhausted.calls.length, 2, "A failed retry cannot start another request");
 	},
 	async deadline() {
-		let runningSignal: AbortSignal | undefined;
-		const app = harness([snapshot([task(license)]), user("MIT")], async (_evidence, signal) => {
-			runningSignal = signal;
-			return Promise.withResolvers<JudgeResult>().promise;
-		});
+		const app = fallbackTrial(provider => provider === "anthropic" ? quotaError : Promise.withResolvers<AssistantMessage>().promise);
 		const watchdog = Promise.withResolvers<"watchdog">();
 		const timer = setTimeout(() => watchdog.resolve("watchdog"), 8_250);
 		try {
@@ -172,8 +281,10 @@ const cases = {
 			assert.notEqual(result, "watchdog", "The guard must refuse before the eight-second watchdog");
 			if (result === "watchdog") return;
 			assert.equal(result?.block, true);
-			assert.match(result?.reason ?? "", /check failed.*timed out/i);
-			assert.equal(runningSignal?.aborted, true, "The provider request is cancelled at the deadline");
+			assert.match(result?.reason ?? "", /check failed.*GPT-6\.2 Astra.*timed out/i);
+			assert.equal(app.sharedSignal?.aborted, true, "The shared deadline cancels the judge");
+			assert.deepEqual(app.modelCalls.map(call => call.provider), ["anthropic", "openai-codex"]);
+			assert.equal(app.requestSignals[1]?.aborted, true, "The shared deadline cancels the Astra request");
 			assert.equal(app.calls.length, 1);
 		} finally {
 			clearTimeout(timer);
@@ -187,24 +298,25 @@ const cases = {
 		const reply = (text: string, stopReason: AssistantMessage["stopReason"] = "stop") => ({ role: "assistant", content: [{ type: "text", text }], stopReason }) as AssistantMessage;
 		const evidence = { question: "Which license?", messages: ["MIT"] };
 		const signal = new AbortController().signal;
+		const budget = { deadlineAt: performance.now() + 7_000, reportModel: () => {} };
 		for (const value of ["ANSWERED", "NOT_ANSWERED", "DISMISSED"] as const) {
-			assert.deepEqual(await opusJudge(context("test-key"), async () => reply(`\n${value} `))(evidence, signal), verdict(value));
+			assert.deepEqual(await blockerJudge(context("test-key"), async () => reply(`\n${value} `))(evidence, signal, budget), verdict(value));
 		}
-		const truncated = await opusJudge(context("test-key"), async () => reply("ANSWERED", "length"))(evidence, signal);
+		const truncated = await blockerJudge(context("test-key"), async () => reply("ANSWERED", "length"))(evidence, signal, budget);
 		assert.equal(truncated.kind, "check_failed", "A label from a truncated response does not authorize closure");
-		assert.equal((await opusJudge(context("test-key"), async () => reply("Probably ANSWERED"))(evidence, signal)).kind, "check_failed", "Only a bare verdict is valid");
+		assert.equal((await blockerJudge(context("test-key"), async () => reply("Probably ANSWERED"))(evidence, signal, budget)).kind, "check_failed", "Only a bare verdict is valid");
 		let sent = 0;
-		const missing = await opusJudge(context(undefined), async () => { sent++; return reply("ANSWERED"); })(evidence, signal);
+		const missing = await blockerJudge(context(undefined), async () => { sent++; return reply("ANSWERED"); })(evidence, signal, budget);
 		assert.equal(sent, 0, "Missing credentials must not contact a provider");
 		assert.equal(missing.kind, "check_failed");
 		assert.match(missing.kind === "check_failed" ? missing.reason : "", /credential/i);
 		const aborted = new AbortController();
-		const late = await opusJudge(context("test-key"), async () => { aborted.abort(); return reply("ANSWERED"); })(evidence, aborted.signal);
+		const late = await blockerJudge(context("test-key"), async () => { aborted.abort(); return reply("ANSWERED"); })(evidence, aborted.signal, budget);
 		assert.equal(late.kind, "check_failed", "An answer arriving after abort cannot authorize closure");
-		const retried = await opusJudge(context("test-key"), async (model, _context, options) => {
+		const retried = await blockerJudge(context("test-key"), async (model, _context, options) => {
 			options?.onProviderRetry?.({ attempt: 1, maxAttempts: 2, reason: "Provider busy", delayMs: 0 }, model);
 			return reply("ANSWERED");
-		})(evidence, signal);
+		})(evidence, signal, budget);
 		assert.equal(retried.kind, "check_failed", "An implicit provider retry cannot authorize closure");
 		assert.match(retried.kind === "check_failed" ? retried.reason : "", /Provider busy/i);
 	},
