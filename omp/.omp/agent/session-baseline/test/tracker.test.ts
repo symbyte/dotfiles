@@ -1,9 +1,12 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
+import commentPolicy from "../../hooks/post/comment-policy.ts";
+import reactEffectBan from "../../hooks/post/react-effect-ban.ts";
 import type { Finding, Scanner } from "../baseline.ts";
-import { trackSession } from "../tracker.ts";
+import { testSession } from "./extension-session.ts";
 
 const badLines: Scanner<Finding> = {
 	isSource: path => path.endsWith(".ts"),
@@ -14,8 +17,6 @@ const badLines: Scanner<Finding> = {
 	movable: () => false,
 	revises: () => false,
 };
-
-const entryType = "test.baseline";
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -42,26 +43,13 @@ const repo = (files: Readonly<Record<string, string>>): string => {
 	return root;
 };
 
-type Handler = (event: unknown, ctx: unknown) => unknown;
-
-const session = (cwd: string, kind: "main" | "sub", sessionFile: string | undefined) => {
-	const handlers = new Map<string, Handler[]>();
-	const branch: { type: string; customType: string; data: unknown }[] = [];
-	const pi = {
-		on: (name: string, handler: Handler) => handlers.set(name, [...(handlers.get(name) ?? []), handler]),
-		appendEntry: (customType: string, data: unknown) => branch.push({ type: "custom", customType, data }),
-	};
-	const ctx = { cwd, agent: { kind }, sessionManager: { getBranch: () => branch, getSessionFile: () => sessionFile } };
-	const fire = async (name: string, event: unknown): Promise<void> => {
-		for (const handler of handlers.get(name) ?? []) await handler(event, ctx);
-	};
-	const findings = trackSession(pi, badLines, entryType);
-	return {
-		start: () => fire("session_start", {}),
-		call: (toolName: string, input: Record<string, unknown>) => fire("tool_call", { toolName, input }),
-		reported: async () => (await findings.added()).map(finding => `${finding.path}: ${finding.excerpt}`),
-	};
-};
+const session = (
+	cwd: string,
+	kind: "main" | "sub",
+	sessionFile: string | undefined,
+	scanner = badLines,
+	hook?: (api: ExtensionAPI) => void,
+) => testSession(cwd, scanner, kind, sessionFile, hook);
 
 const sessionFiles = () => {
 	const sessions = tempDir();
@@ -73,6 +61,173 @@ const sessionFiles = () => {
 	return { main, sub: (name: string) => join(artifacts, name) };
 };
 
+test("a comment committed by another session in an untouched file is ignored", async () => {
+	const root = repo({ "other.lua": "return 1\n" });
+	const main = session(root, "main", undefined, undefined, commentPolicy);
+	await main.start();
+	appendFileSync(join(root, "other.lua"), "-- outside comment\n");
+	git(root, "commit", "-qam", "other session");
+	await main.call("write", { path: "notes.md" });
+	writeFileSync(join(root, "notes.md"), "notes\n");
+	await main.result("write");
+	expect((await main.stop()).filter(Boolean)).toEqual([]);
+});
+
+test("the first write allows a comment already present, and its new comment survives push and resume", async () => {
+	const root = repo({ "a.lua": "return 1\n" });
+	const remote = tempDir();
+	git(remote, "init", "--bare", "-q");
+	git(root, "remote", "add", "origin", remote);
+	git(root, "push", "-qu", "origin", "HEAD");
+	const main = session(root, "main", undefined, undefined, commentPolicy);
+	await main.start();
+	writeFileSync(join(root, "a.lua"), "-- outside comment\nreturn 1\n");
+	await main.call("write", { path: "a.lua" });
+	writeFileSync(join(root, "a.lua"), "-- outside comment\nlocal value = 1\n-- mine\nreturn value\n");
+	await main.result("write");
+	git(root, "commit", "-qam", "session change");
+	git(root, "push", "-q");
+	await main.resume();
+	const blocks = (await main.stop()).filter(Boolean);
+	expect(blocks).toEqual([expect.objectContaining({ decision: "block", reason: expect.stringContaining("a.lua:3  mine") })]);
+	expect(JSON.stringify(blocks)).not.toContain("outside comment");
+});
+
+test("a heredoc is attributed, but differences between shell calls are not", async () => {
+	const root = repo({ "outside.lua": "return 1\n" });
+	const main = session(root, "main", undefined, undefined, commentPolicy);
+	await main.start();
+	const command = "cat > mine.lua <<'EOF'\n-- from heredoc\nreturn 1\nEOF";
+	await main.call("bash", { command });
+	expect(Bun.spawnSync(["bash", "-c", command], { cwd: root }).exitCode).toBe(0);
+	await main.result("bash");
+	appendFileSync(join(root, "outside.lua"), "-- outside change\n");
+	await main.call("bash", { command: "git status --short" });
+	await main.result("bash");
+	const blocks = (await main.stop()).filter(Boolean);
+	expect(blocks).toEqual([expect.objectContaining({ decision: "block", reason: expect.stringContaining("mine.lua:1  from heredoc") })]);
+	expect(JSON.stringify(blocks)).not.toContain("outside change");
+});
+
+test("a bash rebase does not attribute a comment from the new HEAD", async () => {
+	const root = repo({ "a.lua": "return 1\n" });
+	git(root, "checkout", "-qb", "upstream");
+	appendFileSync(join(root, "a.lua"), "-- upstream comment\n");
+	git(root, "commit", "-qam", "upstream change");
+	git(root, "checkout", "-q", "-");
+	writeFileSync(join(root, "local.md"), "local commit\n");
+	git(root, "add", "local.md");
+	git(root, "commit", "-qm", "local change");
+	const main = session(root, "main", undefined, undefined, commentPolicy);
+	await main.start();
+	await main.call("bash", { command: "git rebase upstream" });
+	git(root, "rebase", "upstream");
+	await main.result("bash");
+	expect((await main.stop()).filter(Boolean)).toEqual([]);
+});
+
+test("an edit that did not change its named file does not claim a later external write", async () => {
+	const root = repo({ "a.ts": "ok\n" });
+	const main = session(root, "main", undefined);
+	await main.start();
+	await main.call("edit", { path: "a.ts" });
+	await main.result("edit");
+	appendFileSync(join(root, "a.ts"), "BAD outside change\n");
+	expect(await main.reported()).toEqual([]);
+});
+
+test("shell attribution follows nested repositories and skips ignored and oversized files", async () => {
+	const root = repo({ ".gitignore": "ignored.ts\n" });
+	const nested = join(root, "nested");
+	mkdirSync(nested);
+	git(nested, "init", "-q");
+	const main = session(root, "main", undefined);
+	await main.start();
+	await main.call("bash", {});
+	writeFileSync(join(root, "ignored.ts"), "BAD ignored\n");
+	writeFileSync(join(root, "large.ts"), `BAD big\n${"x".repeat(1024 * 1024)}`);
+	writeFileSync(join(nested, "a.ts"), "BAD nested\n");
+	await main.result("bash");
+	expect(await main.reported()).toEqual([`${join(nested, "a.ts")}: BAD nested`]);
+});
+
+test("a repository with more than 2000 dirty files skips shell attribution and warns once", async () => {
+	const root = repo({});
+	mkdirSync(join(root, "dirty"));
+	for (let index = 0; index < 2001; index++) writeFileSync(join(root, "dirty", `${index}.md`), "");
+	const main = session(root, "main", undefined);
+	await main.start();
+	await main.call("bash", {});
+	writeFileSync(join(root, "a.ts"), "BAD too many dirty files\n");
+	await main.result("bash");
+	await main.call("bash", {});
+	await main.result("bash");
+	expect(await main.reported()).toEqual([]);
+	expect(main.warnings).toEqual([expect.stringContaining("more than 2000 dirty files")]);
+});
+
+test("eval retains dirty pre-call content and ignores a separate file brought clean into HEAD", async () => {
+	const root = repo({ "a.ts": "ok\n", "b.ts": "ok\n" });
+	const main = session(root, "main", undefined);
+	await main.start();
+	writeFileSync(join(root, "a.ts"), "BAD preexisting\n");
+	await main.call("eval", {});
+	appendFileSync(join(root, "a.ts"), "BAD added to dirty file\n");
+	appendFileSync(join(root, "b.ts"), "BAD committed inside call\n");
+	git(root, "commit", "-qm", "committed change", "--", "b.ts");
+	await main.result("eval");
+	expect(await main.reported()).toEqual([`${join(root, "a.ts")}: BAD added to dirty file`]);
+});
+
+test("failed baseline capture is logged and retried on the next write", async () => {
+	const root = repo({ "a.ts": "BAD preexisting\n" });
+	let fail = true;
+	const main = session(root, "main", undefined, {
+		...badLines,
+		scan: async sources => {
+			if (sources.some(source => source.text.includes("BAD preexisting")) && fail) {
+				fail = false;
+				throw new Error("transient capture failure");
+			}
+			return badLines.scan(sources);
+		},
+	});
+	await main.start();
+	await main.call("write", { path: "a.ts" });
+	await main.result("write");
+	await main.call("write", { path: "a.ts" });
+	appendFileSync(join(root, "a.ts"), "BAD session change\n");
+	await main.result("write");
+	expect(await main.reported()).toEqual([`${join(root, "a.ts")}: BAD session change`]);
+	expect(main.warnings).toHaveLength(1);
+});
+
+test.each([
+	["comments", commentPolicy, "a.lua", "-- first issue\nlocal value = 1\n", "-- another issue\nreturn value\n"],
+	["React effects", reactEffectBan, "a.tsx", 'import { useEffect } from "react";\nuseEffect(() => first(), []);\n', "useEffect(() => second(), []);\n"],
+] as const)("stop blocks at most three times for the same %s, and blocks again for a new finding", async (_name, hook, path, first, next) => {
+	const root = repo({});
+	const main = session(root, "main", undefined, undefined, hook);
+	await main.start();
+	await main.call("write", { path });
+	writeFileSync(join(root, path), first);
+	await main.result("write");
+	for (let attempt = 0; attempt < 3; attempt++) {
+		expect((await main.stop()).filter(Boolean)).toEqual([expect.objectContaining({ decision: "block" })]);
+	}
+	await main.resume();
+	await main.call("edit", { path });
+	writeFileSync(join(root, path), `\n${first}`);
+	await main.result("edit");
+	expect((await main.stop()).filter(Boolean)).toEqual([]);
+	expect((await main.stop()).filter(Boolean)).toEqual([]);
+	expect(main.warnings).toHaveLength(1);
+	await main.call("edit", { path });
+	appendFileSync(join(root, path), next);
+	await main.result("edit");
+	expect((await main.stop()).filter(Boolean)).toEqual([expect.objectContaining({ decision: "block" })]);
+});
+
 describe("a session reports what it adds in repositories outside its cwd", () => {
 	test("a hashline edit to another repository is tracked from its section header", async () => {
 		const other = repo({ "a.ts": "ok\n" });
@@ -80,7 +235,19 @@ describe("a session reports what it adds in repositories outside its cwd", () =>
 		await main.start();
 		await main.call("edit", { input: `*** Begin Patch\n[${join(other, "a.ts")}#8B8A]\nPUT 1.=1:\n+BAD one\n*** End Patch\n` });
 		writeFileSync(join(other, "a.ts"), "BAD one\n");
+		await main.result("edit");
 		expect(await main.reported()).toEqual([`${join(other, "a.ts")}: BAD one`]);
+	});
+
+	test("a hashline edit that renames a file tracks its quoted destination", async () => {
+		const root = repo({ "a.ts": "ok\n" });
+		const main = session(root, "main", undefined);
+		await main.start();
+		await main.call("edit", { input: `[a.ts#8B8A]\nPUT 1.=1:\n+BAD renamed\nMV "b file.ts"\n` });
+		renameSync(join(root, "a.ts"), join(root, "b file.ts"));
+		writeFileSync(join(root, "b file.ts"), "BAD renamed\n");
+		await main.result("edit");
+		expect(await main.reported()).toEqual([`${join(root, "b file.ts")}: BAD renamed`]);
 	});
 
 	test("an ast_edit to another repository is tracked from its paths", async () => {
@@ -89,6 +256,7 @@ describe("a session reports what it adds in repositories outside its cwd", () =>
 		await main.start();
 		await main.call("ast_edit", { paths: [join(other, "a.ts")], ops: [{ pat: "ok", out: "BAD two" }] });
 		writeFileSync(join(other, "a.ts"), "BAD two\n");
+		await main.result("ast_edit");
 		expect(await main.reported()).toEqual([`${join(other, "a.ts")}: BAD two`]);
 	});
 });
@@ -103,7 +271,24 @@ describe("the top-level session reports what its subagents add", () => {
 		await sub.start();
 		await sub.call("write", { path: join(other, "a.ts"), content: "BAD three\n" });
 		writeFileSync(join(other, "a.ts"), "BAD three\n");
+		await sub.result("write");
 		expect(await main.reported()).toEqual([`${join(other, "a.ts")}: BAD three`]);
+	});
+
+	test("a torn hand-over line does not hide another subagent's comment", async () => {
+		const files = sessionFiles();
+		const root = repo({});
+		const main = session(root, "main", files.main, undefined, commentPolicy);
+		await main.start();
+		const handover = join(files.main.replace(/\.jsonl$/, ""), "symbyte.comment-policy.baseline.jsonl");
+		writeFileSync(handover, '{"kind":');
+		const sub = session(root, "sub", files.sub("Child.jsonl"), undefined, commentPolicy);
+		await sub.start();
+		await sub.call("write", { path: "a.lua" });
+		writeFileSync(join(root, "a.lua"), "-- subagent comment\n");
+		await sub.result("write");
+		appendFileSync(handover, '{"kind":');
+		expect((await main.stop()).filter(Boolean)).toEqual([expect.objectContaining({ decision: "block", reason: expect.stringContaining("a.lua:1  subagent comment") })]);
 	});
 
 	test("a later subagent does not excuse an earlier subagent's addition", async () => {
@@ -115,9 +300,12 @@ describe("the top-level session reports what its subagents add", () => {
 		await first.start();
 		await first.call("write", { path: join(other, "a.ts"), content: "BAD four\n" });
 		writeFileSync(join(other, "a.ts"), "BAD four\n");
+		await first.result("write");
 		const second = session(repo({}), "sub", files.sub("Second.jsonl"));
 		await second.start();
 		await second.call("write", { path: join(other, "b.ts"), content: "fine\n" });
+		writeFileSync(join(other, "b.ts"), "fine\n");
+		await second.result("write");
 		expect(await main.reported()).toEqual([`${join(other, "a.ts")}: BAD four`]);
 	});
 
@@ -130,7 +318,10 @@ describe("the top-level session reports what its subagents add", () => {
 		await sub.start();
 		await sub.call("write", { path: join(other, "a.ts"), content: "BAD five\n" });
 		writeFileSync(join(other, "a.ts"), "BAD five\n");
+		await sub.result("write");
 		await main.call("write", { path: join(other, "notes.md"), content: "notes\n" });
+		writeFileSync(join(other, "notes.md"), "notes\n");
+		await main.result("write");
 		expect(await main.reported()).toEqual([`${join(other, "a.ts")}: BAD five`]);
 	});
 
@@ -144,6 +335,7 @@ describe("the top-level session reports what its subagents add", () => {
 		await sub.start();
 		await sub.call("edit", { input: `[${join(other, "a.ts")}#2A2A]\nPUT 1.=1:\n+BAD six\n` });
 		writeFileSync(join(other, "a.ts"), "BAD six\n");
+		await sub.result("edit");
 		expect(await main.reported()).toEqual([`${join(other, "a.ts")}: BAD six`]);
 	});
 
@@ -155,6 +347,8 @@ describe("the top-level session reports what its subagents add", () => {
 		const sub = session(repo({}), "sub", files.sub("Child.jsonl"));
 		await sub.start();
 		await sub.call("write", { path: join(other, "a.ts"), content: "BAD seven\n" });
+		writeFileSync(join(other, "a.ts"), "BAD seven\n");
+		await sub.result("write");
 		rmSync(other, { recursive: true, force: true });
 		expect(await main.reported()).toEqual([]);
 	});

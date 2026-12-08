@@ -1,8 +1,9 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync, unlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { addedInFile, addedInRepo, captureFile, captureRepo } from "../../session-baseline/baseline.ts";
+import { join, relative } from "node:path";
+import { addedInFile, captureFile } from "../../session-baseline/baseline.ts";
+import { testSession } from "../../session-baseline/test/extension-session.ts";
 import { effectScanner } from "../lint.ts";
 
 const effect = (body: string) => `import { useEffect } from "react";\nexport const C = () => {\n  useEffect(() => { ${body}; }, []);\n  return null;\n};\n`;
@@ -31,16 +32,20 @@ const write = (root: string, files: Files): void => {
 };
 
 /** Commits `committed`, writes `uncommitted`, captures the baseline, applies `change`, and returns the excerpts reported. */
-const reported = async (committed: Files, uncommitted: Files, change: (root: string) => void): Promise<string[]> => {
+const reported = async (committed: Files, uncommitted: Files, change: (root: string) => void, afterWrite?: (root: string) => void): Promise<string[]> => {
 	const root = tempDir();
 	git(root, "init", "-q");
 	write(root, committed);
 	git(root, "add", ".");
 	git(root, "commit", "-q", "--allow-empty", "-m", "start");
 	write(root, uncommitted);
-	const baseline = await captureRepo(effectScanner, root);
+	const session = testSession(root, effectScanner);
+	await session.start();
+	await session.call("bash", {});
 	change(root);
-	return (await addedInRepo(effectScanner, baseline)).map(finding => `${finding.path}: ${finding.excerpt}`);
+	await session.result("bash");
+	afterWrite?.(root);
+	return (await session.added()).map(finding => `${relative(root, finding.path)}: ${finding.excerpt}`);
 };
 
 describe("effects the session found are left alone", () => {
@@ -64,16 +69,17 @@ describe("effects the session writes are reported", () => {
 		["a new file with an effect", { "a.tsx": plain }, (root: string) => write(root, { "b.tsx": effect("two()") })],
 		["a copy of an existing effect", { "a.tsx": effect("one()") }, (root: string) => write(root, { "b.tsx": effect("one()") })],
 		["rewriting an existing effect", { "a.tsx": effect("one()") }, (root: string) => write(root, { "a.tsx": effect("two()") })],
-		["an effect committed during the session", { "a.tsx": plain }, (root: string) => {
-			write(root, { "a.tsx": effect("two()") });
-			git(root, "commit", "-q", "-am", "x");
-		}],
 		["an effect in a deleted-then-recreated file", { "a.tsx": plain }, (root: string) => {
 			unlinkSync(join(root, "a.tsx"));
 			write(root, { "a.tsx": effect("two()") });
 		}],
 	])("%s", async (_case, committed, change) => {
 		expect(await reported(committed, {}, change)).toHaveLength(1);
+	});
+
+	test("an effect committed during the session", async () => {
+		const found = await reported({ "a.tsx": plain }, {}, root => write(root, { "a.tsx": effect("two()") }), root => git(root, "commit", "-q", "-am", "x"));
+		expect(found).toHaveLength(1);
 	});
 
 	test("swapping an existing effect for a new one reports the new one", async () => {
@@ -90,9 +96,12 @@ describe("effects the session writes are reported", () => {
 		const root = tempDir();
 		git(root, "init", "-q");
 		write(root, { "a.tsx": effect("one()") });
-		const baseline = await captureRepo(effectScanner, root);
+		const session = testSession(root, effectScanner);
+		await session.start();
+		await session.call("bash", {});
 		write(root, { "b.tsx": effect("two()") });
-		expect((await addedInRepo(effectScanner, baseline)).map(finding => finding.path)).toEqual(["b.tsx"]);
+		await session.result("bash");
+		expect((await session.added()).map(finding => relative(root, finding.path))).toEqual(["b.tsx"]);
 	});
 });
 

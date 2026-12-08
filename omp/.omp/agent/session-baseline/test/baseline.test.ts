@@ -1,8 +1,9 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { appendFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { addedInRepo, captureRepo, type Finding, type Scanner } from "../baseline.ts";
+import { join, relative } from "node:path";
+import type { Finding, Scanner } from "../baseline.ts";
+import { testSession } from "./extension-session.ts";
 
 const comments: Scanner<Finding> = {
 	isSource: path => path.endsWith(".ts"),
@@ -57,13 +58,20 @@ const remoteWithClones = (files: Readonly<Record<string, string>>) => {
 	return { session: clone(), push };
 };
 
-const reported = async (root: string, change: () => void): Promise<string[]> => {
-	const baseline = await captureRepo(comments, root);
-	change();
-	return (await addedInRepo(comments, baseline)).map(finding => `${finding.path}: ${finding.excerpt}`);
+type OwnWrite = (paths: readonly string[], apply: () => void) => Promise<void>;
+
+const reported = async (root: string, change: (ownWrite: OwnWrite) => void | Promise<void>): Promise<string[]> => {
+	const session = testSession(root, comments);
+	await session.start();
+	await change(async (paths, apply) => {
+		await session.call("ast_edit", { paths });
+		apply();
+		await session.result("ast_edit");
+	});
+	return (await session.added()).map(finding => `${relative(root, finding.path)}: ${finding.excerpt}`);
 };
 
-describe("commits pulled from upstream are not the session's", () => {
+describe("upstream commits brought in by another process are not the session's", () => {
 	test("a fast-forward pull bringing comments reports nothing", async () => {
 		const { session, push } = remoteWithClones({ "a.ts": "one\n" });
 		const found = await reported(session, () => {
@@ -75,10 +83,10 @@ describe("commits pulled from upstream are not the session's", () => {
 
 	test("a session edit to a file the pull also touched reports only the session's comment", async () => {
 		const { session, push } = remoteWithClones({ "a.ts": "one\n" });
-		const found = await reported(session, () => {
+		const found = await reported(session, async ownWrite => {
 			push({ "a.ts": "one\n// theirs\n" });
 			git(session, "pull", "-q", "--ff-only");
-			appendFileSync(join(session, "a.ts"), "// mine\n");
+			await ownWrite(["a.ts"], () => appendFileSync(join(session, "a.ts"), "// mine\n"));
 		});
 		expect(found).toEqual(["a.ts: // mine"]);
 	});
@@ -109,18 +117,18 @@ describe("commits pulled from upstream are not the session's", () => {
 describe("the session's own unpushed commits are still checked", () => {
 	test("a local commit after a pull", async () => {
 		const { session, push } = remoteWithClones({ "a.ts": "one\n" });
-		const found = await reported(session, () => {
+		const found = await reported(session, async ownWrite => {
 			push({ "a.ts": "one\n// theirs\n" });
 			git(session, "pull", "-q", "--ff-only");
-			commit(session, { "b.ts": "// mine\n" }, "mine");
+			await ownWrite(["b.ts"], () => commit(session, { "b.ts": "// mine\n" }, "mine"));
 		});
 		expect(found).toEqual(["b.ts: // mine"]);
 	});
 
 	test("a local commit rebased onto upstream", async () => {
 		const { session, push } = remoteWithClones({ "a.ts": "one\n" });
-		const found = await reported(session, () => {
-			commit(session, { "b.ts": "// mine\n" }, "mine");
+		const found = await reported(session, async ownWrite => {
+			await ownWrite(["b.ts"], () => commit(session, { "b.ts": "// mine\n" }, "mine"));
 			push({ "a.ts": "one\n// theirs\n" });
 			git(session, "pull", "-q", "--rebase");
 		});
@@ -129,8 +137,8 @@ describe("the session's own unpushed commits are still checked", () => {
 
 	test("a local commit merged with upstream", async () => {
 		const { session, push } = remoteWithClones({ "a.ts": "one\n" });
-		const found = await reported(session, () => {
-			commit(session, { "b.ts": "// mine\n" }, "mine");
+		const found = await reported(session, async ownWrite => {
+			await ownWrite(["b.ts"], () => commit(session, { "b.ts": "// mine\n" }, "mine"));
 			push({ "a.ts": "one\n// theirs\n" });
 			git(session, "pull", "-q", "--no-rebase", "--no-edit");
 		});
@@ -138,11 +146,11 @@ describe("the session's own unpushed commits are still checked", () => {
 	});
 });
 
-test("without an upstream, every commit since the session started is checked", async () => {
+test("a session write committed without an upstream is checked", async () => {
 	const root = tempDir();
 	git(root, "init", "-q");
 	commit(root, { "a.ts": "one\n" }, "start");
-	const found = await reported(root, () => commit(root, { "a.ts": "one\n// later\n" }, "later"));
+	const found = await reported(root, ownWrite => ownWrite(["a.ts"], () => commit(root, { "a.ts": "one\n// later\n" }, "later")));
 	expect(found).toEqual(["a.ts: // later"]);
 });
 
@@ -151,7 +159,7 @@ describe("an edit of a finding the file had", () => {
 		const root = tempDir();
 		git(root, "init", "-q");
 		commit(root, { "a.ts": "// keeps the lock\none\n" }, "start");
-		const found = await reported(root, () => writeFileSync(join(root, "a.ts"), "// keeps the lock held\none\n// other\n"));
+		const found = await reported(root, ownWrite => ownWrite(["a.ts"], () => writeFileSync(join(root, "a.ts"), "// keeps the lock held\none\n// other\n")));
 		expect(found).toEqual(["a.ts: // other"]);
 	});
 
@@ -159,10 +167,10 @@ describe("an edit of a finding the file had", () => {
 		const root = tempDir();
 		git(root, "init", "-q");
 		commit(root, { "a.ts": "// keeps the lock\none\n" }, "start");
-		const found = await reported(root, () => {
+		const found = await reported(root, ownWrite => ownWrite(["a.ts", "b.ts"], () => {
 			writeFileSync(join(root, "a.ts"), "one\n");
 			writeFileSync(join(root, "b.ts"), "// keeps the lock held\n");
-		});
+		}));
 		expect(found).toEqual(["b.ts: // keeps the lock held"]);
 	});
 });

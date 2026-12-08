@@ -1,11 +1,8 @@
 import { relative } from "node:path";
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
-import { effectScanner } from "../../react-effect-ban/lint.ts";
-import { fileWritingTools, trackSession } from "../../session-baseline/tracker.ts";
-
-// Enforces the React effect ban in ~/.omp/agent/RULES.md. After every edit or
-// write the agent hears about effect code it added, and the session cannot
-// finish while any remains, whichever tool wrote it.
+import { effectScanner, type Finding } from "../../react-effect-ban/lint.ts";
+import type { Located } from "../../session-baseline/baseline.ts";
+import { trackSession, writingTools } from "../../session-baseline/tracker.ts";
 
 const alternatives =
 	"Replace each with an alternative: an existing hook that already does the job, a value computed during render, an event handler, a `key` to reset state, `useSyncExternalStore`, the project's data layer, or a ref callback that returns its cleanup. Import React hooks by name; never hold the React module as a value. Do not ask the user about it. Only if every alternative fails: remove the effect anyway, leave that piece unbuilt, and in your final reply say what it needs and why each alternative fails.";
@@ -13,25 +10,25 @@ const alternatives =
 export default function reactEffectBan(pi: ExtensionAPI): void {
 	const session = trackSession(pi, effectScanner, "symbyte.react-effect-ban.baseline");
 
-	const violations = async (cwd: string): Promise<string[]> =>
-		(await session.added()).map(finding => {
+	const violations = (findings: readonly Located<Finding>[], cwd: string): string[] =>
+		findings.map(finding => {
 			const where = `${relative(cwd, finding.path)}:${finding.line}:${finding.column}`;
 			return finding.kind === "unparsable" ? `${where}  does not parse, so it cannot be checked for effects; fix the syntax` : `${where}  ${finding.excerpt}`;
 		});
 
 	pi.on("tool_result", async (event, ctx) => {
-		if (event.isError || !fileWritingTools.has(event.toolName)) return;
-		const found = await violations(ctx.cwd);
+		if (event.isError || !writingTools.has(event.toolName)) return;
+		const found = await session.added();
 		if (found.length === 0) return;
-		return { additionalContext: `React effects are banned (~/.omp/agent/RULES.md), and this session added effect code:\n${found.join("\n")}\n${alternatives}` };
+		return { additionalContext: `React effects are banned (~/.omp/agent/RULES.md), and this session added effect code:\n${violations(found, ctx.cwd).join("\n")}\n${alternatives}` };
 	});
 
 	pi.on("session_stop", async (_event, ctx) => {
-		const found = await violations(ctx.cwd);
-		if (found.length === 0) return;
+		const found = await session.added();
+		if (!session.shouldBlock(found)) return;
 		return {
 			decision: "block",
-			reason: `You cannot finish while this session's code contains React effects it added (~/.omp/agent/RULES.md):\n${found.join("\n")}\n${alternatives}`,
+			reason: `You cannot finish while this session's code contains React effects it added (~/.omp/agent/RULES.md):\n${violations(found, ctx.cwd).join("\n")}\n${alternatives}`,
 		};
 	});
 }
