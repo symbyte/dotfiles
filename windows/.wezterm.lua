@@ -157,6 +157,47 @@ local function append_wsl_usage(cells, now)
   end
 end
 
+wezterm.on('edit-scrollback', function(_, pane)
+  local name = string.format('wezterm-scrollback-%d-%016x.txt', pane:pane_id(), math.random(0))
+  local wsl_path = '/run/user/1000/' .. name
+  local windows_path = '\\\\wsl.localhost\\' .. wsl_distro .. wsl_path:gsub('/', '\\')
+  local file, open_error = io.open(windows_path, 'wb')
+  if not file then
+    wezterm.log_error('Cannot open scrollback file: ' .. open_error)
+    return
+  end
+
+  local scrollback = pane:get_logical_lines_as_text(pane:get_dimensions().scrollback_rows)
+  local wrote, write_error = file:write(scrollback, '\n')
+  local closed, close_error = file:close()
+  if not (wrote and closed) then
+    os.remove(windows_path)
+    wezterm.log_error('Cannot write scrollback file: ' .. (write_error or close_error))
+    return
+  end
+
+  local tab = pane:tab()
+  -- This WezTerm version cannot split a zoomed tab.
+  local was_zoomed = tab:set_zoomed(false)
+  local ok, new_pane = pcall(pane.split, pane, {
+    domain = { DomainName = 'WSL:' .. wsl_distro },
+    args = { 'bash', '-lc', [[
+file=$1
+${VISUAL:-${EDITOR:-nvim}} + "$file"
+rm -f -- "$file"
+]], 'edit-scrollback', wsl_path },
+  })
+  if not ok then
+    os.remove(windows_path)
+    tab:set_zoomed(was_zoomed)
+    wezterm.log_error('Cannot open scrollback editor: ' .. tostring(new_pane))
+    return
+  end
+
+  new_pane:activate()
+  new_pane:tab():set_zoomed(true)
+end)
+
 wezterm.on('bell', function(window, pane)
   bell_times[pane:pane_id()] = os.time()
 end)
@@ -233,6 +274,7 @@ return {
   },
 
   keys = {
+    { key = 'e', mods = 'CTRL|SHIFT', action = act.EmitEvent 'edit-scrollback' },
     { key = 'h', mods = 'CTRL|SHIFT', action = act.ActivatePaneDirection('Left') },
     { key = 'j', mods = 'CTRL|SHIFT', action = act.ActivatePaneDirection('Down') },
     { key = 'k', mods = 'CTRL|SHIFT', action = act.ActivatePaneDirection('Up') },
