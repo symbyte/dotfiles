@@ -55,17 +55,20 @@ async function showThreadHistory(ctx: ExtensionContext, thread: StartedThread, i
 	return ctx.ui.custom<"reply" | "close">((ui, theme, _keybindings, done) => {
 		const clean = (text: string) => replaceTabs(sanitizeText(text));
 		function layout(width: number, height: number): HistoryLayout {
+			const markdown = (text: string) => renderMarkdownFrame(clean(text), width, { theme, hyperlinks: false }).rows;
 			const header = [theme.style("strong", theme.fg("accent", truncate(`Thread ${index + 1} of ${total} · ${thread.status}`, width)))];
-			const annotation = wrap(clean(`Quote: ${thread.quote ?? wholeReply}\nNote: ${thread.note}`), width);
+			const annotation = [
+				...markdown(`Quote: ${thread.quote ?? wholeReply}`),
+				...wrap(clean(`Note: ${thread.note}`), width),
+			];
 			const footer = wrap(instructions, width).slice(0, Math.max(0, height - 2));
 			const pinAnnotation = annotation.length * 2 <= height - footer.length - 2;
 			const body: string[] = pinAnnotation ? [] : annotation;
 			if (pinAnnotation) header.push(...annotation, "");
 			else body.push("");
-			const markdown = (text: string) => renderMarkdownFrame(clean(text), width, { theme, hyperlinks: false }).rows;
 			if (!thread.log.length) body.push("No thread messages recorded yet.", "");
 			for (const turn of thread.log) {
-				if (turn.kind === "reply") body.push(theme.style("strong", "You"), ...markdown(turn.question));
+				if (turn.kind === "reply") body.push(theme.style("strong", "You"), ...markdown(turn.question), "");
 				const label = turn.status === "complete" ? "Agent" : `Agent · ${turn.status}`;
 				body.push(theme.style("strong", label), ...markdown(turn.answer), "");
 			}
@@ -164,6 +167,17 @@ function threadPrompt(thread: Thread, index: number, total: number) {
 		"You may read files and run read-only commands to clarify this note. Do not change files; changes wait until every thread is done.",
 		"Do not perform the work the note asks for.",
 		"Resolve what is unclear and say what should be done.",
+	].join("\n");
+}
+
+function threadReplyPrompt(thread: StartedThread, index: number, total: number, question: string) {
+	return [
+		`Reply in annotation thread ${index + 1} of ${total} about your reply at the start of this thread.`,
+		`> ${thread.quote ?? wholeReply}`,
+		`Note: ${thread.note}`,
+		"Answer only about this note. Ignore other work on this branch. Do not change files.",
+		"",
+		question,
 	].join("\n");
 }
 
@@ -383,7 +397,7 @@ async function runCommand(ctx: ExtensionCommandContext, send: SendPrompt, path: 
 					continue;
 				}
 			}
-			const result = await send(question);
+			const result = await send(threadReplyPrompt(thread, index, run.threads.length, question));
 			if (result) await appendTurn(run, index, thread, { ...result, kind: "reply", question });
 		}
 	}

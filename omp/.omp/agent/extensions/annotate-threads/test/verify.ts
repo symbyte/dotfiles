@@ -288,9 +288,23 @@ export default async function verifyAnnotateThreads(): Promise<void> {
 			}]);
 		});
 
+		await check("the quote displays Markdown without its markers and wraps to the view", async () => {
+			const annotations = [{
+				quote: "**Use a shared cache** to reduce repeated reads, then use `restore` to recover the previous version after a failed deployment.",
+				note: "Who owns invalidation?",
+			}];
+			const run = harness(join(root, "markdown-quote"), session(), { open: async () => feedback(annotations) });
+			await run.command();
+			const rows = (run.views[0]?.screen ?? "").split("\n");
+			const quote = rows.slice(1, rows.indexOf("Note: Who owns invalidation?"));
+			assert.equal(quote.join(" "), "Quote: Use a shared cache to reduce repeated reads, then use restore to recover the previous version after a failed deployment.");
+			assert.ok(quote.length > 1);
+		});
+
 		await check("r replies from the saved branch and opens the updated log, not the composer history", async () => {
 			const dir = join(root, "thread-reply");
 			const tree = session();
+			const question = "How do we check the rollback?";
 			const start = harness(dir, tree, { open: async () => feedback() });
 			await start.command();
 			await start.composer("Branch-only question", "Branch-only answer");
@@ -299,17 +313,28 @@ export default async function verifyAnnotateThreads(): Promise<void> {
 			const reply = harness(dir, tree, {
 				select: choices => choices[0],
 				viewKey: index => index === 1 ? "r" : "\x1b",
-				reply: () => "How do we check the rollback?",
-				respond: toolTurn,
+				reply: () => question,
+				respond: () => toolTurn(question),
 			});
 			await reply.command();
 			assert.deepEqual(reply.replyTitles, ["Reply to thread 1"]);
-			assert.deepEqual(reply.sent, ["How do we check the rollback?"]);
+			await check("an r reply sends the agent the thread context and the question", async () => {
+				assert.deepEqual(reply.sent, [[
+					"Reply in annotation thread 1 of 2 about your reply at the start of this thread.",
+					"> Use a shared cache",
+					"Note: Who owns invalidation?",
+					"Answer only about this note. Ignore other work on this branch. Do not change files.",
+					"",
+					question,
+				].join("\n")]);
+			});
 			assert.deepEqual(reply.moves, [threadLeaf]);
 			assert.equal(tree.getBranch().find(entry => text(entry) === reply.sent[0])?.parentId, threadLeaf);
 			const screen = reply.views[1]?.screen ?? "";
-			assert.match(screen, /You\nHow do we check the rollback\?\nAgent\nFinal decision for How do we check the rollback\?\nUse the previous version\./);
-			assert.doesNotMatch(screen, /Branch-only|I will check|Reading rollback steps|Tool output/);
+			await check("the reply view separates the user question from the agent label", async () => {
+				assert.match(screen, /You\nHow do we check the rollback\?\n\nAgent\nFinal decision for How do we check the rollback\?\nUse the previous version\./);
+			});
+			assert.doesNotMatch(screen, /Branch-only|I will check|Reading rollback steps|Tool output|Reply in annotation thread|Ignore other work/);
 			const state = await readState(dir);
 			assert.equal(state.threads[0].leafId, tree.getLeafId());
 			assert.deepEqual(state.threads[0].log.map(({ question }: { question: string }) => question), [
@@ -317,9 +342,9 @@ export default async function verifyAnnotateThreads(): Promise<void> {
 			]);
 			const finish = harness(dir, tree, { edit: () => undefined });
 			await finish.command("done");
-			assert.match(finish.sidePrompts[0] ?? "", /Use a shared cache[\s\S]*Who owns invalidation\?[\s\S]*How do we check the rollback\?[\s\S]*Use the previous version\./);
+			assert.match(finish.sidePrompts[0] ?? "", /Use a shared cache[\s\S]*Who owns invalidation\?[\s\S]*You: How do we check the rollback\?\nAgent \(complete\):[\s\S]*Use the previous version\./);
 			assert.match(finish.sidePrompts[0] ?? "", /only on (?:the|this) thread log/i);
-			assert.doesNotMatch(finish.sidePrompts[0] ?? "", /Branch-only|I will check|Reading rollback steps|Tool output|Discuss only this note/);
+			assert.doesNotMatch(finish.sidePrompts[0] ?? "", /Branch-only|I will check|Reading rollback steps|Tool output|Discuss only this note|Reply in annotation thread|Ignore other work/);
 		});
 
 		for (const [name, stopReason, status] of [
@@ -386,11 +411,12 @@ export default async function verifyAnnotateThreads(): Promise<void> {
 			const reply = harness(dir, tree, {
 				select: choices => choices[0], viewKey: index => index === 1 ? "r" : "\x1b",
 				reply: () => notes[0]!.note,
+				respond: () => [{ role: "assistant", content: [{ type: "text", text: "Answer to: Who owns invalidation?" }] }],
 			});
 			await reply.command();
 			assert.match(reply.views[0]?.screen ?? "", /Thread 1 of 1 · done[\s\S]*No thread messages recorded yet\.[\s\S]*Previous conclusion[\s\S]*r reply to reopen · Esc close/);
 			assert.doesNotMatch(reply.views[0]?.screen ?? "", /Legacy question|Legacy answer/);
-			assert.match(reply.views[1]?.screen ?? "", /Thread 1 of 1 · open[\s\S]*You\nWho owns invalidation\?\nAgent\nAnswer to: Who owns invalidation\?/);
+			assert.match(reply.views[1]?.screen ?? "", /Thread 1 of 1 · open[\s\S]*You\nWho owns invalidation\?\n\nAgent\nAnswer to: Who owns invalidation\?/);
 			assert.doesNotMatch(reply.views[1]?.screen ?? "", /Previous conclusion/);
 			assert.equal((await readState(dir)).threads[0].conclusion, "Previous conclusion");
 			const finish = harness(dir, tree, { edit: draft => draft.startsWith("Draft from") ? "Updated conclusion" : undefined });
