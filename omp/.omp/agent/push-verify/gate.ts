@@ -35,7 +35,7 @@ export function createPushGate() {
           const unresolved = unchecked ? `No passing run covers ${unchecked.length === 1 ? "tree" : "trees"} ${unchecked.map(tree => tree.slice(0, 12)).join(", ")}.` : "Could not resolve the trees this push would send.";
           return {
             block: true,
-            reason: `codenta-web requires \`${verifyCommand}\` to pass before every push. ${unresolved} Only a finished foreground run counts, for example eval \`sh("${verifyCommand}", timeout=2400)\` in ${checkout.top}; a backgrounded or piped run does not.`,
+            reason: `codenta-web requires \`${verifyCommand}\` to pass before every push. ${unresolved} Only a finished foreground run counts, for example eval \`sh("${verifyCommand}", timeout=2400)\` in ${checkout.top}; a backgrounded or piped run does not. Name this refusal under **Failed steps:** in your final reply.`,
           };
         }
       }

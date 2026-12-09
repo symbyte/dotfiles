@@ -51,6 +51,7 @@ test("reports the exact command and requires a finished foreground run in any Co
   expect(result?.block).toBe(true);
   expect(result?.reason).toContain(verifyCommand);
   expect(result?.reason).toContain("finished foreground run");
+  expect(result?.reason).toMatch(/Name this refusal under \*\*Failed steps:\*\* in your final reply\.$/);
   git("remote", "set-url", "origin", "git@example.invalid:another/codenta-web.git");
   expect(await push()).toBeUndefined();
 });
