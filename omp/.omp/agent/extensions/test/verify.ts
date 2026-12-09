@@ -8,6 +8,7 @@ import { decodeKey } from "@oh-my-pi/pi-tui/driver/input/keys";
 import { defineRolePainter, paintNode, staticEnvironment } from "@oh-my-pi/pi-tui/term/paint";
 import { currentTheme } from "@oh-my-pi/pi-tui/theme/runtime";
 import annotateShortcuts from "../annotate-shortcuts";
+import { verifyAnnotationThreadShortcut } from "../annotate-threads/test/verify";
 import conversationSplit from "../conversation-split";
 
 type Source = { kind: "diff"; diff: string } | { kind: "pr"; ref: string };
@@ -47,6 +48,7 @@ async function branchReview(diff: string, pr = "") {
 		annotations: { open: async ({ source }: { source: Source }) => opened.push(source) },
 		ui: { notify: (message: string) => notices.push(message) },
 	} as never);
+	assert.equal(shortcuts.has("alt+shift+a"), false, "plain annotation must not take the thread shortcut");
 	return { opened, notices };
 }
 
@@ -154,6 +156,11 @@ function verifySplit(pi: ExtensionAPI) {
 export default function verify(pi: ExtensionAPI) {
 	pi.on("session_start", async () => {
 		const results = await Promise.allSettled([
+			Promise.resolve().then(() => {
+				const key = decodeKey("\x1b[97;4u", { backspaceIsCtrl: false });
+				assert.equal(key?.id, "alt+shift+a");
+				return verifyAnnotationThreadShortcut(key.id);
+			}),
 			verifyBranchReview(),
 			Promise.resolve().then(() => verifySplit(pi)),
 		]);

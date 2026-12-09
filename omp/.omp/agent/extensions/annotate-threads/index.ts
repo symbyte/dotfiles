@@ -137,7 +137,7 @@ export default function annotateThreads(pi: ExtensionAPI) {
 		if (loaded.kind === "present") await rememberThread(path, loaded.run, ctx.sessionManager.getBranch(oldLeafId));
 	});
 
-	pi.registerCommand("annotate-threads", {
+	const command: Parameters<ExtensionAPI["registerCommand"]>[1] = {
 		description: "Discuss notes on the latest reply in separate threads",
 		getArgumentCompletions: prefix => "done".startsWith(prefix)
 			? [{ value: "done", label: "done", description: "Conclude the thread on the current branch" }]
@@ -184,6 +184,11 @@ export default function annotateThreads(pi: ExtensionAPI) {
 				busy = false;
 			}
 		},
+	};
+	pi.registerCommand("annotate-threads", command);
+	pi.registerShortcut("alt+shift+a", {
+		description: "Start annotation threads or open the run menu",
+		handler: ctx => command.handler("", ctx as ExtensionCommandContext),
 	});
 }
 

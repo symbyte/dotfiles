@@ -37,22 +37,21 @@ The extension wraps the terminal painters for built-in tool cards, Markdown and 
 
 ## Annotation shortcuts
 
-`annotate-shortcuts.ts` opens the standard annotation overlay:
-
-| Control | Source |
+| Control | Action |
 | --- | --- |
-| Alt+Shift+A | The latest non-empty assistant reply on the active session branch. |
+| Alt+Shift+A | Start annotation threads on the latest assistant reply, or open the menu for an active run. |
 | Alt+Shift+D | The pull request for the branch, if `gh pr view` finds one. Otherwise, the commit diff between the merge base with `origin/HEAD` and `HEAD`. |
+| `/annotate last` | Open the plain annotation overlay on the latest non-empty assistant reply. |
 
 The local review excludes uncommitted changes. If its patch exceeds 50,000 characters or 20 reviewable files, OMP shows a notice instead of opening the overlay. Open a pull request or annotate a smaller patch. Pull requests use OMP's native pull-request source, not the local supplied patch.
 
 ## Annotation threads
 
-`annotate-threads/index.ts` adds `/annotate-threads`. It opens the standard annotation overlay on the latest assistant reply in a saved session. Each note, including a whole-reply note, starts its own branch from that reply. Discuss the note with the main model. Keep changes for the final turn.
+Use Alt+Shift+A or `/annotate-threads` to open the standard annotation overlay on the latest assistant reply in a saved session. Each note, including a whole-reply note, starts its own branch from that reply. Discuss the note with the main model. Keep changes for the final turn.
 
 | Control | Action |
 | --- | --- |
-| `/annotate-threads` during a run | Start or resume a thread, or abandon the run without removing its branches. |
+| Alt+Shift+A or `/annotate-threads` during a run | Start or resume a thread, or abandon the run without removing its branches. |
 | `/annotate-threads done` on a thread | Ask the model to draft a conclusion in a side turn. Edit and save the draft to start the next pending thread. Cancel the editor to leave the thread open. |
 | **Send conclusions** | Review and send all conclusions as one message from the original reply. This choice is available after every thread is done. |
 

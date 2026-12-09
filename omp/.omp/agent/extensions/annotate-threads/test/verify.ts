@@ -8,6 +8,7 @@ import register from "../index";
 
 type Context = ExtensionCommandContext;
 type Command = Parameters<ExtensionAPI["registerCommand"]>[1];
+type Shortcut = Parameters<ExtensionAPI["registerShortcut"]>[1];
 type Message = { role: "user" | "assistant" | "toolResult"; content: { type: "text"; text: string }[] };
 type EntryData = { type: "message"; message: Message } | { type: "model_usage" | "custom_message" | "compaction" | "branch_summary" };
 type Event = AgentViewChangedEvent
@@ -78,6 +79,7 @@ function session(anchorKind?: "tool call") {
 
 function harness(artifacts: string, tree = session(), scenario: Scenario = {}) {
 	const commands = new Map<string, Command>();
+	const shortcuts = new Map<string, Shortcut>();
 	const notices: Parameters<Context["ui"]["notify"]>[] = [];
 	const drafts: string[] = [];
 	const sent: string[] = [];
@@ -95,6 +97,7 @@ function harness(artifacts: string, tree = session(), scenario: Scenario = {}) {
 	}
 	const api = {
 		registerCommand: (name, command) => { commands.set(name, command); },
+		registerShortcut: (key, shortcut) => { shortcuts.set(key, shortcut); },
 		sendUserMessage: async prompt => {
 			assert.ok(!Array.isArray(prompt), "annotation prompts are sent as text");
 			if (scenario.promptMetadata) {
@@ -109,7 +112,7 @@ function harness(artifacts: string, tree = session(), scenario: Scenario = {}) {
 			tree.append("assistant", `Answer to: ${prompt.split("\n")[0]}`);
 		},
 		on: (event: Event["type"], handler: EventHandler) => { handlers.set(event, handler); },
-	} satisfies Pick<ExtensionAPI, "registerCommand" | "sendUserMessage"> & { on(event: Event["type"], handler: EventHandler): void };
+	} satisfies Pick<ExtensionAPI, "registerCommand" | "registerShortcut" | "sendUserMessage"> & { on(event: Event["type"], handler: EventHandler): void };
 	register(api as ExtensionAPI);
 	const ctx = {
 		agent: { kind: "main", id: "main", name: "main", depth: 0 },
@@ -145,6 +148,11 @@ function harness(artifacts: string, tree = session(), scenario: Scenario = {}) {
 			assert.ok(command, "/annotate-threads must be available");
 			return command.handler(args, ctx as Context);
 		},
+		pressShortcut(key: string) {
+			const shortcut = shortcuts.get(key);
+			assert.ok(shortcut, `${key} must start annotation threads`);
+			return shortcut.handler(ctx as Context);
+		},
 		async focusSubagent() {
 			await emit({ type: "agent_view_changed", agentId: "child", previousAgentId: undefined, sessionId: "child" });
 		},
@@ -155,6 +163,36 @@ function harness(artifacts: string, tree = session(), scenario: Scenario = {}) {
 
 function feedback(annotations = notes): AnnotationTextResult {
 	return { kind: "text", annotations, delivered: "none", review: false, text: "Overlay feedback must not go to the agent" };
+}
+
+export async function verifyAnnotationThreadShortcut(key: string): Promise<void> {
+	const artifacts = await mkdtemp(join(tmpdir(), "omp-annotate-thread-shortcut-"));
+	try {
+		const tree = session();
+		const opened: Parameters<Context["annotations"]["open"]>[0][] = [];
+		const run = harness(artifacts, tree, {
+			open: async options => {
+				opened.push(options);
+				return feedback();
+			},
+		});
+
+		await run.pressShortcut(key);
+		const branch = tree.getBranch();
+		const prompt = branch.at(-2);
+		assert.equal(prompt?.parentId, tree.anchor.id);
+		assert.match(text(prompt), /^Annotation thread 1 of 2.+\n> Use a shared cache\nNote: Who owns invalidation\?/);
+		assert.deepEqual(run.menus, []);
+
+		await run.pressShortcut(key);
+		assert.deepEqual(opened, [{ source: { kind: "last" }, deliver: "none" }]);
+		assert.match(run.menus[0]?.[0] ?? "", /1.+open.+Use a shared cache/i);
+		assert.match(run.menus[0]?.[1] ?? "", /2.+pending.+whole reply/i);
+		assert.deepEqual(tree.getBranch(), branch, "opening the menu must not send another thread prompt");
+		assert.deepEqual(run.notices, []);
+	} finally {
+		await rm(artifacts, { recursive: true, force: true });
+	}
 }
 
 export default async function verifyAnnotateThreads(): Promise<void> {
