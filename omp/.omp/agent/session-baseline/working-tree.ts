@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import { lstat, readdir, readFile, readlink, realpath } from "node:fs/promises";
 import type { BigIntStats, Dirent } from "node:fs";
 import { basename, isAbsolute, join, relative, sep } from "node:path";
-import type { FileContents } from "./baseline.ts";
+import type { Change, FileContents } from "./baseline.ts";
 
 const fileSizeLimit = 1024 * 1024;
 const dirtyFileLimit = 2_000;
@@ -224,13 +224,44 @@ const readBlobs = async (root: string, hashes: readonly string[]): Promise<Map<s
 			const newline = buffer.indexOf(10, offset);
 			const [oid, type, size] = buffer.toString("utf8", offset, newline).split(" ");
 			const length = Number(size);
-			if (oid !== hash || type !== "blob" || !Number.isInteger(length) || length > fileSizeLimit) throw new Error(`Could not read baseline blob ${hash}`);
+			if (oid !== hash || type !== "blob" || !Number.isInteger(length)) throw new Error(`Could not read baseline blob ${hash}`);
 			offset = newline + 1;
-			blobs.set(hash, buffer.subarray(offset, offset + length));
+			if (length <= fileSizeLimit) blobs.set(hash, buffer.subarray(offset, offset + length));
 			offset += length + 1;
 		}
 	}
 	return blobs;
+};
+
+const identityEmail = async (root: string, variable: "GIT_AUTHOR_IDENT" | "GIT_COMMITTER_IDENT"): Promise<string> => {
+	const email = /<([^>]*)>/.exec((await gitOutput(root, ["var", variable])).toString())?.[1];
+	if (email === undefined) throw new Error(`git var ${variable} has no email in ${root}`);
+	return email.toLowerCase();
+};
+
+const regularFile = (mode: string): boolean => mode === "100644" || mode === "100755";
+
+export const changesByOthers = async (root: string, from: string | undefined, to: string, paths: readonly string[]): Promise<Change[]> => {
+	const [author, committer] = await Promise.all([identityEmail(root, "GIT_AUTHOR_IDENT"), identityEmail(root, "GIT_COMMITTER_IDENT")]);
+	const range = from === undefined ? [to] : [to, `^${from}`];
+	const changes: { path: string; before: string | undefined; after: string }[] = [];
+	for (const batch of inBatches(paths)) {
+		const log = await gitOutput(root, ["log", "-z", "--no-merges", "--full-history", "--no-abbrev", "--raw", "--no-renames", "--format=%x01%ae%x00%ce", ...range, "--", ...batch]);
+		for (const commit of log.toString().split("\x01").slice(1)) {
+			const [authorEmail, committerEmail, ...diff] = commit.split("\0");
+			if (authorEmail.toLowerCase() === author && committerEmail.toLowerCase() === committer) continue;
+			for (let index = 0; index + 1 < diff.length; index += 2) {
+				const [oldMode, newMode, oldOid, newOid] = diff[index].trim().slice(1).split(" ");
+				if (regularFile(newMode)) changes.push({ path: diff[index + 1], before: regularFile(oldMode) ? oldOid : undefined, after: newOid });
+			}
+		}
+	}
+	const blobs = await readBlobs(root, [...new Set(changes.flatMap(({ before, after }) => before === undefined ? [after] : [before, after]))]);
+	return changes.flatMap(({ path, before, after }): Change[] => {
+		const [old, now] = [before === undefined ? undefined : blobs.get(before), blobs.get(after)];
+		if (now === undefined || (before !== undefined && old === undefined)) return [];
+		return [{ path: join(root, path), before: old?.toString(), after: now.toString() }];
+	});
 };
 
 export const shellWrites = async (before: WorkingTree, isSource: IsSource, warn: Warn, captureAfter?: (before: WorkingTree) => Promise<WorkingTree>): Promise<FileContents[]> => {

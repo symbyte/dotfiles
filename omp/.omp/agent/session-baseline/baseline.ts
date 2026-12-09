@@ -34,6 +34,8 @@ export type FileBaseline<F extends Finding> = { readonly path: string; readonly 
 
 export type FileContents = { readonly path: string; readonly text: string | undefined };
 
+export type Change = { readonly path: string; readonly before: string | undefined; readonly after: string };
+
 const readContents = async (path: string): Promise<FileContents> => {
 	try {
 		return { path, text: await readFile(path, "utf8") };
@@ -60,7 +62,7 @@ export const captureFile = async <F extends Finding>(scanner: Scanner<F>, file: 
 	(await captureFiles(scanner, [file]))[0].findings;
 
 /** Findings in `after` that `before` does not account for, each matched at most once. */
-const unaccounted = <F extends Finding>(after: readonly Located<F>[], before: readonly Located<F>[], identity: (finding: Located<F>) => string): Located<F>[] => {
+const unaccounted = <T>(after: readonly T[], before: readonly T[], identity: (finding: T) => string): T[] => {
 	const available = new Map<string, number>();
 	for (const finding of before) available.set(identity(finding), (available.get(identity(finding)) ?? 0) + 1);
 	return after.filter(finding => {
@@ -92,6 +94,17 @@ const added = <F extends Finding>(scanner: Scanner<F>, after: readonly Located<F
 };
 
 const located = <F extends Finding>(path: string, findings: readonly F[]): Located<F>[] => findings.map(finding => ({ ...finding, path }));
+
+export const introducedFindings = async <F extends Finding>(scanner: Scanner<F>, changes: readonly Change[]): Promise<FileBaseline<F>[]> => {
+	const scanned = await scanFiles(scanner, changes.flatMap(({ path, before, after }) => [{ path, text: before }, { path, text: after }]));
+	const byPath = new Map<string, F[]>();
+	const kindAndKey = (finding: F): string => `${finding.kind}\0${finding.key}`;
+	for (const [index, { path }] of changes.entries()) {
+		const introduced = unaccounted(scanned[2 * index + 1].findings, scanned[2 * index].findings, kindAndKey);
+		byPath.set(path, [...byPath.get(path) ?? [], ...introduced]);
+	}
+	return [...byPath].flatMap(([path, findings]) => findings.length === 0 ? [] : [{ path, findings }]);
+};
 
 export type ScanCache<F extends Finding> = Map<string, { readonly text: FileContents["text"]; readonly baseline: FileBaseline<F> }>;
 

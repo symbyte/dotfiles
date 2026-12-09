@@ -38,9 +38,23 @@ const git = (root: string, ...args: string[]): void => {
 const repo = (files: Readonly<Record<string, string>>): string => {
 	const root = tempDir();
 	git(root, "init", "-q");
+	git(root, "config", "user.name", "t");
+	git(root, "config", "user.email", "t@t");
 	for (const [path, text] of Object.entries(files)) writeFileSync(join(root, path), text);
 	git(root, "add", ".");
 	git(root, "commit", "-q", "--allow-empty", "-m", "start");
+	return root;
+};
+
+const otherAuthor = ["-c", "user.name=o", "-c", "user.email=o@o"] as const;
+const original = "local first = 1\n\n\n\nlocal last = 2\n";
+
+const withUpstreamComment = (): string => {
+	const root = repo({ "a.lua": original });
+	git(root, "checkout", "-qb", "upstream");
+	appendFileSync(join(root, "a.lua"), "-- upstream comment\n");
+	git(root, ...otherAuthor, "commit", "-qam", "upstream change");
+	git(root, "checkout", "-q", "-");
 	return root;
 };
 
@@ -289,6 +303,64 @@ test("a bash rebase does not attribute a comment from the new HEAD", async () =>
 	git(root, "rebase", "upstream");
 	await main.result("bash");
 	expect((await main.stop()).filter(Boolean)).toEqual([]);
+});
+
+test.each([
+	["rebase", ["rebase", "-q", "upstream"]],
+	["merge", ["merge", "-q", "--no-edit", "upstream"]],
+	["cherry-pick", ["cherry-pick", "upstream"]],
+] as const)("a %s that brings another author's comment into a file the session edited reports only the comment the session committed", async (_name, operation) => {
+	const root = withUpstreamComment();
+	const main = session(root, "main", undefined, undefined, commentPolicy);
+	await main.start();
+	await main.call("write", { path: "a.lua" });
+	writeFileSync(join(root, "a.lua"), original.replace("first = 1", "first = 10"));
+	await main.result("write");
+	await main.call("bash", { command: `sed -i '1i -- mine' a.lua && git commit -qam mine && git ${operation.join(" ")}` });
+	writeFileSync(join(root, "a.lua"), `-- mine\n${original.replace("first = 1", "first = 10")}`);
+	git(root, "commit", "-qam", "mine");
+	git(root, ...operation);
+	await main.result("bash");
+	expect(readFileSync(join(root, "a.lua"), "utf8")).toContain("-- upstream comment");
+	const blocks = (await main.stop()).filter(Boolean);
+	expect(blocks).toEqual([expect.objectContaining({ decision: "block", reason: expect.stringContaining("a.lua:1  mine") })]);
+	expect(JSON.stringify(blocks)).not.toContain("upstream comment");
+});
+
+test("a rebase in the top-level session does not report another author's comment in a file a subagent edited", async () => {
+	const files = sessionFiles();
+	const root = withUpstreamComment();
+	const main = session(root, "main", files.main, undefined, commentPolicy);
+	await main.start();
+	const sub = session(root, "sub", files.sub("Child.jsonl"), undefined, commentPolicy);
+	await sub.start();
+	await sub.call("write", { path: "a.lua" });
+	writeFileSync(join(root, "a.lua"), original.replace("first = 1", "first = 10"));
+	await sub.result("write");
+	git(root, "commit", "-qam", "subagent change");
+	await main.call("bash", { command: "git rebase upstream" });
+	git(root, "rebase", "-q", "upstream");
+	await main.result("bash");
+	expect(readFileSync(join(root, "a.lua"), "utf8")).toContain("-- upstream comment");
+	expect((await main.stop()).filter(Boolean)).toEqual([]);
+});
+
+test("a comment the session committed is reported after checking out another branch and back", async () => {
+	const root = withUpstreamComment();
+	const main = session(root, "main", undefined, undefined, commentPolicy);
+	await main.start();
+	await main.call("write", { path: "a.lua" });
+	writeFileSync(join(root, "a.lua"), `-- mine\n${original}`);
+	await main.result("write");
+	git(root, "commit", "-qam", "mine");
+	for (const target of ["upstream", "-"]) {
+		await main.call("bash", { command: `git checkout ${target}` });
+		git(root, "checkout", "-q", target);
+		await main.result("bash");
+	}
+	const blocks = (await main.stop()).filter(Boolean);
+	expect(blocks).toEqual([expect.objectContaining({ decision: "block", reason: expect.stringContaining("a.lua:1  mine") })]);
+	expect(JSON.stringify(blocks)).not.toContain("upstream comment");
 });
 
 test("an edit that did not change its named file does not claim a later external write", async () => {

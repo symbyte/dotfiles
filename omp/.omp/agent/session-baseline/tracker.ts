@@ -1,13 +1,15 @@
 import { existsSync } from "node:fs";
 import { appendFile, readFile } from "node:fs/promises";
-import { dirname, isAbsolute, join } from "node:path";
+import { dirname, isAbsolute, join, relative } from "node:path";
 import type { ExtensionAPI, ToolResultEvent } from "@oh-my-pi/pi-coding-agent";
 import { absolutePath, appliedAstFiles, appliesPreview, astPreviews, isLocalPath } from "./ast-preview.ts";
-import { addedInFiles, readFiles, scanFiles, type FileBaseline, type FileContents, type Finding, type Located, type ScanCache, type Scanner } from "./baseline.ts";
+import { addedInFiles, introducedFindings, readFiles, scanFiles, type FileBaseline, type FileContents, type Finding, type Located, type ScanCache, type Scanner } from "./baseline.ts";
 import { acquireCallSnapshot, type CallSnapshot } from "./call-snapshot.ts";
-import { captureShellBaselines, shellWrites, type WorkingTree } from "./working-tree.ts";
+import { captureShellBaselines, changesByOthers, shellWrites, type WorkingTree } from "./working-tree.ts";
 
 type Entry<F extends Finding> = FileBaseline<F> & { readonly kind: "file" };
+type Inherited<F extends Finding> = FileBaseline<F> & { readonly kind: "inherited" };
+type HandedOver<F extends Finding> = { readonly files: Map<string, Entry<F>>; readonly inherited: readonly Inherited<F>[] };
 type StopEntry = { readonly kind: "stop"; readonly key: string };
 type FileWrite<F extends Finding> = { readonly before: readonly FileContents[]; readonly baseline: readonly FileBaseline<F>[] };
 
@@ -51,6 +53,7 @@ export const trackSession = <F extends Finding>(
 ): SessionFindings<F> => {
 	const stopEntryType = `${entryType}.stop-block`;
 	const entries = new Map<string, Entry<F>>();
+	const inherited: Inherited<F>[] = [];
 	const fileWrites = new Map<string, FileWrite<F>>();
 	const attempts = new Map<string, number>();
 	const shells = new Map<string, { call: CallSnapshot; trees: WorkingTree[] }>();
@@ -59,35 +62,54 @@ export const trackSession = <F extends Finding>(
 	const previews = astPreviews();
 	let shared: Shared | undefined;
 
-	const handedOverEntries = async (): Promise<Map<string, Entry<F>>> => {
+	const handedOver = async (): Promise<HandedOver<F>> => {
 		const first = new Map<string, Entry<F>>();
-		if (shared?.role !== "main" || !existsSync(shared.file)) return first;
+		const brought: Inherited<F>[] = [];
+		if (shared?.role !== "main" || !existsSync(shared.file)) return { files: first, inherited: brought };
 		for (const line of (await readFile(shared.file, "utf8")).split("\n")) {
 			if (line === "") continue;
-			let entry: Entry<F> | null;
+			let entry: Entry<F> | Inherited<F> | null;
 			try {
 				entry = JSON.parse(line);
 			} catch {
 				continue;
 			}
-			if (entry?.kind !== "file" || typeof entry.path !== "string" || !isAbsolute(entry.path) || !Array.isArray(entry.findings)) continue;
-			if (!first.has(entry.path)) first.set(entry.path, entry);
+			if ((entry?.kind !== "file" && entry?.kind !== "inherited") || typeof entry.path !== "string" || !isAbsolute(entry.path) || !Array.isArray(entry.findings)) continue;
+			if (entry.kind === "inherited") brought.push(entry);
+			else if (!first.has(entry.path)) first.set(entry.path, entry);
 		}
-		return first;
+		return { files: first, inherited: brought };
+	};
+
+	const share = async (records: readonly (Entry<F> | Inherited<F>)[]): Promise<void> => {
+		if (shared?.role === "sub" && records.length > 0) {
+			await appendFile(shared.file, `\n${records.map(entry => JSON.stringify(entry)).join("\n")}\n`);
+		}
 	};
 
 	const record = async (baselines: readonly FileBaseline<F>[]): Promise<void> => {
 		if (baselines.length === 0) return;
-		const fromSubagents = await handedOverEntries();
+		const fromSubagents = (await handedOver()).files;
 		const captured = baselines.values().filter(baseline => !entries.has(baseline.path))
 			.map((baseline): Entry<F> => fromSubagents.get(baseline.path) ?? { ...baseline, kind: "file" }).toArray();
-		if (shared?.role === "sub" && captured.length > 0) {
-			await appendFile(shared.file, `\n${captured.map(entry => JSON.stringify(entry)).join("\n")}\n`);
-		}
+		await share(captured);
 		for (const entry of captured) {
 			if (entries.has(entry.path)) continue;
 			pi.appendEntry(entryType, entry);
 			entries.set(entry.path, entry);
+		}
+	};
+
+	const recordInherited = async (root: string, from: string | undefined, to: string): Promise<void> => {
+		const paths = new Set([...(await handedOver()).files.keys(), ...entries.keys()].values().map(path => relative(root, path))
+			.filter(path => path !== "" && !path.startsWith("..") && !isAbsolute(path)));
+		if (paths.size === 0) return;
+		const brought = (await introducedFindings(scanner, await changesByOthers(root, from, to, [...paths])))
+			.map((baseline): Inherited<F> => ({ ...baseline, kind: "inherited" }));
+		await share(brought);
+		for (const entry of brought) {
+			pi.appendEntry(entryType, entry);
+			inherited.push(entry);
 		}
 	};
 
@@ -97,6 +119,7 @@ export const trackSession = <F extends Finding>(
 		sessionFile: string | undefined,
 	): void => {
 		entries.clear();
+		inherited.length = 0;
 		fileWrites.clear();
 		attempts.clear();
 		previews.clear();
@@ -106,9 +129,11 @@ export const trackSession = <F extends Finding>(
 		scanCache?.clear();
 		for (const entry of branch) {
 			if (entry.type !== "custom") continue;
-			const data = entry.data as Entry<F> | StopEntry | undefined;
+			const data = entry.data as Entry<F> | Inherited<F> | StopEntry | undefined;
 			if (entry.customType === stopEntryType && data?.kind === "stop") {
 				attempts.set(data.key, (attempts.get(data.key) ?? 0) + 1);
+			} else if (entry.customType === entryType && data?.kind === "inherited") {
+				inherited.push(data);
 			} else if (entry.customType === entryType && data?.kind === "file" && !entries.has(data.path)) {
 				entries.set(data.path, data);
 			}
@@ -181,15 +206,25 @@ export const trackSession = <F extends Finding>(
 					warn("Could not attribute shell writes", { root: tree.root, error: String(error) });
 				}
 			}
+			for (const tree of trees) {
+				try {
+					const after = await call.after(tree);
+					if (after.head !== undefined && after.head !== tree.head) await recordInherited(tree.root, tree.head, after.head);
+				} catch (error) {
+					warn("Could not attribute commits by others", { root: tree.root, error: String(error) });
+				}
+			}
 		} finally {
 			call.release();
 		}
 	});
 
 	const added = async () => {
-		const merged = await handedOverEntries();
+		const { files: merged, inherited: fromSubagents } = await handedOver();
 		for (const [path, entry] of entries) merged.set(path, entry);
-		return addedInFiles(scanner, [...merged.values()], scanCache);
+		const brought = Map.groupBy([...fromSubagents, ...inherited], entry => entry.path);
+		const baselines = merged.values().map(entry => ({ path: entry.path, findings: [...entry.findings, ...(brought.get(entry.path) ?? []).flatMap(record => record.findings)] }));
+		return addedInFiles(scanner, [...baselines], scanCache);
 	};
 	return {
 		added,

@@ -31,6 +31,16 @@ const git = (root: string, ...args: string[]): void => {
 	if (run.exitCode !== 0) throw new Error(run.stderr.toString());
 };
 
+const identify = (root: string): void => {
+	git(root, "config", "user.name", "t");
+	git(root, "config", "user.email", "t@t");
+};
+
+const init = (root: string): void => {
+	git(root, "init", "-q");
+	identify(root);
+};
+
 const commit = (root: string, files: Readonly<Record<string, string>>, message: string): void => {
 	for (const [path, text] of Object.entries(files)) writeFileSync(join(root, path), text);
 	git(root, "add", ".");
@@ -47,6 +57,7 @@ const remoteWithClones = (files: Readonly<Record<string, string>>) => {
 	const clone = (): string => {
 		const root = join(tempDir(), "clone");
 		git(tempDir(), "clone", "-q", remote, root);
+		identify(root);
 		return root;
 	};
 	const teammate = clone();
@@ -150,7 +161,7 @@ describe("the session's own unpushed commits are still checked", () => {
 
 test("a session write committed without an upstream is checked", async () => {
 	const root = tempDir();
-	git(root, "init", "-q");
+	init(root);
 	commit(root, { "a.ts": "one\n" }, "start");
 	const found = await reported(root, ownWrite => ownWrite(["a.ts"], () => commit(root, { "a.ts": "one\n// later\n" }, "later")));
 	expect(found).toEqual(["a.ts: // later"]);
@@ -159,7 +170,7 @@ test("a session write committed without an upstream is checked", async () => {
 describe("an edit of a finding the file had", () => {
 	test("a revision is not reported, while a new finding beside it is", async () => {
 		const root = tempDir();
-		git(root, "init", "-q");
+		init(root);
 		commit(root, { "a.ts": "// keeps the lock\none\n" }, "start");
 		const found = await reported(root, ownWrite => ownWrite(["a.ts"], () => writeFileSync(join(root, "a.ts"), "// keeps the lock held\none\n// other\n")));
 		expect(found).toEqual(["a.ts: // other"]);
@@ -167,7 +178,7 @@ describe("an edit of a finding the file had", () => {
 
 	test("a revision that lands in another file is reported", async () => {
 		const root = tempDir();
-		git(root, "init", "-q");
+		init(root);
 		commit(root, { "a.ts": "// keeps the lock\none\n" }, "start");
 		const found = await reported(root, ownWrite => ownWrite(["a.ts", "b.ts"], () => {
 			writeFileSync(join(root, "a.ts"), "one\n");
