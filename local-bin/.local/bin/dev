@@ -9,12 +9,12 @@ fail() {
 }
 
 new=''
-use_herdr=false
+skill=brief
 case "${1:-}" in
     '') ;;
     -h|--help)
         cat <<'USAGE'
-Usage: dev [[--herdr] NAME]
+Usage: dev [[--kickoff] NAME]
 
 Without NAME: pick a codenta-web worktree (WT/, .worktrees/, ...) with fzf and open
 the Zellij session named after its directory. A live or exited session with that
@@ -28,17 +28,16 @@ else origin/NAME is tracked, else NAME branches from a freshly fetched origin/ma
 Fails when a session named NAME or the directory WT/NAME exists without that worktree.
 
 For a ticket worktree (eng-1234-...), a new Zellij session's OMP pane starts the
-brief skill on ENG-1234 by default. With --herdr, a new ticket session opens a
-Herdr workspace named after the worktree and starts the kickoff skill there
+brief skill on ENG-1234 by default. With --kickoff, it starts the kickoff skill
 instead. Kickoff continues as one-shot for a simple, clear ticket, else runs
 brief.
 Works inside Zellij by switching sessions.
 USAGE
         exit 0
         ;;
-    --herdr)
-        [[ -n "${2:-}" && "$2" != -* ]] || { printf 'dev: --herdr requires NAME (see --help)\n' >&2; exit 2; }
-        use_herdr=true
+    --kickoff)
+        [[ -n "${2:-}" && "$2" != -* ]] || { printf 'dev: --kickoff requires NAME (see --help)\n' >&2; exit 2; }
+        skill=kickoff
         shift
         new="$1"
         ;;
@@ -47,9 +46,7 @@ USAGE
 esac
 (($# <= 1)) || { printf 'dev: too many arguments (see --help)\n' >&2; exit 2; }
 
-tools=(git zellij fzf)
-if $use_herdr; then tools+=(herdr jq); fi
-for tool in "${tools[@]}"; do
+for tool in git zellij fzf; do
     command -v "$tool" >/dev/null || fail "required command not found: $tool"
 done
 repo="$(cd "$repo" && pwd -P)"
@@ -72,7 +69,7 @@ for record in "${records[@]}"; do
 done
 
 open_session() {
-    local name="$1" dir="$2" ticket='' marker pane
+    local name="$1" dir="$2" ticket marker
     if [[ -z "${session_state[$name]:-}" ]]; then
         # Background creation keeps one path for inside and outside Zellij. Layout panes
         # inherit this process's cwd; --default-cwd covers panes opened later. Inside Zellij,
@@ -81,23 +78,12 @@ open_session() {
         cd "$dir"
         if [[ "$name" =~ ^[Ee][Nn][Gg]-([0-9]+) ]]; then
             ticket="ENG-${BASH_REMATCH[1]}"
-            marker="${XDG_RUNTIME_DIR:-/tmp}/dev-brief/$name"
-            if $use_herdr; then
-                rm -f -- "$marker"
-            else
-                mkdir -p "${marker%/*}"
-                printf '%s' "$ticket" >"$marker"
-            fi
+            marker="${XDG_RUNTIME_DIR:-/tmp}/dev-skill/$name"
+            mkdir -p "${marker%/*}"
+            printf '%s %s' "$skill" "$ticket" >"$marker"
         fi
         env -u ZELLIJ -u ZELLIJ_SESSION_NAME -u ZELLIJ_PANE_ID \
             zellij --layout dev attach --create-background "$name" options --default-cwd "$dir"
-        if $use_herdr && [[ -n "$ticket" ]]; then
-            pane="$(herdr workspace create --cwd "$dir" --label "$name" --focus |
-                jq -er '.result.root_pane.pane_id')" \
-                || fail "Herdr workspace $name was not created; kept worktree $dir and Zellij session $name"
-            herdr pane run "$pane" "omp '/skill:kickoff $ticket'" >/dev/null \
-                || fail "could not start kickoff; kept Herdr workspace $name, worktree $dir, and Zellij session $name"
-        fi
     fi
 
     if [[ -n "${ZELLIJ:-}" ]]; then

@@ -34,11 +34,10 @@ In Progress or In Review, with no Zellij session or Herdr workspace yet. Skipped
 tickets are listed with the reason. Tickets in the not_ours list are always skipped.
 
 The ticket is claimed when it is in Ready for Assignment (assigned to you and moved
-to Assigned), then opened with `dev --herdr`: its ENG worktree (WT/eng-1234-...)
+to Assigned), then opened with `dev --kickoff`: its ENG worktree (WT/eng-1234-...)
 when one exists, else its existing eng-1234... branch, else a new
-eng-1234-<title> branch from origin/main. The Herdr workspace is labeled with the
-worktree name, rooted in it, and runs the kickoff skill, which continues as
-one-shot or brief. The Zellij session is still created but does not start kickoff.
+eng-1234-<title> branch from origin/main. The Zellij session's OMP pane runs the
+kickoff skill, which continues as one-shot or brief.
 
   -n, --dry-run  Print the pick, the claim, and the dev command without running them
   -h, --help     Show this help
@@ -237,9 +236,9 @@ while ((i < ${#queue[@]})); do
         fi
     fi
     if $dry_run; then
-        printf 'dev --herdr %s\n' "$name"
+        printf 'dev --kickoff %s\n' "$name"
         exit 0
     fi
-    exec dev --herdr "$name"
+    exec dev --kickoff "$name"
 done
 printf 'Nothing to pick up: no ticket in Pick up next, or blocking one, can be started now.\n'

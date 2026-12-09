@@ -1,6 +1,6 @@
 ---
 name: kickoff
-description: Start work on one Linear ticket by choosing its route. Read the ticket without writes, then continue as one-shot when the ticket is simple and clear in scope, else run brief and wait for the user. Triggers on /skill:kickoff ENG-NNNN, and on the Herdr workspace that `dev --herdr` (and so `next`) opens for a ticket.
+description: Start work on one Linear ticket by choosing its route. Read the ticket without writes, then continue as one-shot when the ticket is simple and clear in scope, else run brief and wait for the user. Triggers on /skill:kickoff ENG-NNNN, and on the Zellij session that `dev --kickoff` (and so `next`) opens for a ticket.
 ---
 
 # Kickoff
