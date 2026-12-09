@@ -30,7 +30,7 @@ type Thread = Extract<SavedThread, { status: "pending" }> | (Exclude<SavedThread
 type StartedThread = Exclude<Thread, { status: "pending" }>;
 type RunFile = { kind: "absent" } | { kind: "invalid" } | { kind: "present"; run: Run };
 type RecordPrompt = (ctx: ExtensionContext) => Promise<void>;
-type SendPrompt = (text: string, record?: RecordPrompt) => Promise<TurnResult | undefined>;
+type SendPrompt = (text: string, record?: RecordPrompt, history?: ThreadHistory) => Promise<TurnResult | undefined>;
 type MessageEntry = Extract<SessionEntry, { type: "message" }>;
 type UserMessageEntry = MessageEntry & { message: Extract<MessageEntry["message"], { role: "user" }> };
 type AssistantMessage = Extract<MessageEntry["message"], { role: "assistant" }>;
@@ -38,27 +38,61 @@ type ThreadSend = {
 	artifacts: string;
 	stage: "waiting" | "recording" | "ended";
 	record?: RecordPrompt;
+	history?: ThreadHistory;
 	assistant?: AssistantMessage;
 };
-type HistoryLayout = { width: number; height: number; header: string[]; body: string[]; footer: string[]; pageSize: number };
+type RunningTurn = Pick<ThreadTurn, "kind" | "question"> & {
+	previous: string[];
+	current?: AssistantMessage;
+	timestamp?: number;
+	working: boolean;
+};
+type ThreadHistory = {
+	thread: () => Thread;
+	running?: RunningTurn;
+	refresh?: () => void;
+	close?: () => void;
+};
+type HistoryAction = "reply" | "close";
+type HistoryLayout = {
+	width: number;
+	height: number;
+	thread: Thread;
+	running: boolean;
+	header: string[];
+	body: string[];
+	footer: string[];
+	pageSize: number;
+};
 
 const stateFile = "annotate-threads.json";
 const wholeReply = "(the whole reply)";
 const sendConclusionsLabel = "Send conclusions";
 const abandonLabel = "Abandon threads";
 
-async function showThreadHistory(ctx: ExtensionContext, thread: StartedThread, index: number, total: number) {
-	if (ctx.mode !== "tui") return;
-	const instructions = thread.status === "done"
-		? "r reply to reopen · Esc close"
-		: "r reply · Esc close · /annotate-threads done to conclude";
-	return ctx.ui.custom<"reply" | "close">((ui, theme, _keybindings, done) => {
+async function showThreadHistory(ctx: ExtensionContext, history: ThreadHistory, index: number, total: number) {
+	if (ctx.mode !== "tui") return "close";
+	try {
+		return await ctx.ui.custom<HistoryAction>(createView, { overlay: true, fullscreen: true });
+	} finally {
+		history.running = undefined;
+		history.refresh = undefined;
+		history.close = undefined;
+	}
+
+	function createView(...[ui, theme, keybindings, done]: Parameters<Parameters<typeof ctx.ui.custom<HistoryAction>>[0]>) {
+		history.refresh = ui.requestRender;
+		history.close = () => done("close");
 		const clean = (text: string) => replaceTabs(sanitizeText(text));
-		function layout(width: number, height: number): HistoryLayout {
-			const markdown = (text: string) => renderMarkdownFrame(clean(text), width, { theme, hyperlinks: false }).rows;
+		const markdown = (text: string, width: number) => renderMarkdownFrame(clean(text), width, { theme, hyperlinks: false }).rows;
+		function layout(width: number, height: number, thread: Thread, turn?: RunningTurn): HistoryLayout {
+			const running = turn !== undefined;
+			const instructions = running ? "running · Esc close view (the turn keeps running)"
+				: thread.status === "done" ? "r reply to reopen · Esc close"
+				: "r reply · Esc close · /annotate-threads done to conclude";
 			const header = [theme.style("strong", theme.fg("accent", truncate(`Thread ${index + 1} of ${total} · ${thread.status}`, width)))];
 			const annotation = [
-				...markdown(`Quote: ${thread.quote ?? wholeReply}`),
+				...markdown(`Quote: ${thread.quote ?? wholeReply}`, width),
 				...wrap(clean(`Note: ${thread.note}`), width),
 			];
 			const footer = wrap(instructions, width).slice(0, Math.max(0, height - 2));
@@ -66,56 +100,92 @@ async function showThreadHistory(ctx: ExtensionContext, thread: StartedThread, i
 			const body: string[] = pinAnnotation ? [] : annotation;
 			if (pinAnnotation) header.push(...annotation, "");
 			else body.push("");
-			if (!thread.log.length) body.push("No thread messages recorded yet.", "");
-			for (const turn of thread.log) {
-				if (turn.kind === "reply") body.push(theme.style("strong", "You"), ...markdown(turn.question), "");
+			const log = thread.status === "pending" ? undefined : thread.log;
+			if (!log?.length && !running) body.push("No thread messages recorded yet.", "");
+			for (const turn of log ?? []) {
+				if (turn.kind === "reply") body.push(theme.style("strong", "You"), ...markdown(turn.question, width), "");
 				const label = turn.status === "complete" ? "Agent" : `Agent · ${turn.status}`;
-				body.push(theme.style("strong", label), ...markdown(turn.answer), "");
+				body.push(theme.style("strong", label), ...markdown(turn.answer, width), "");
 			}
 			if (thread.status === "done") {
 				body.push(theme.style("strong", "Conclusion"));
-				for (const row of markdown(thread.conclusion)) body.push(row);
-			} else if (body.at(-1) === "") {
+				for (const row of markdown(thread.conclusion, width)) body.push(row);
+				if (running) body.push("");
+			} else if (!running && body.at(-1) === "") {
 				body.pop();
 			}
+			if (turn?.kind === "reply") body.push(theme.style("strong", "You"), ...markdown(turn.question, width), "");
+			if (running) body.push(theme.style("strong", "Agent · running"));
 			if (height - header.length - footer.length >= 4) {
 				footer.unshift("");
 				footer.push(theme.fg("dim", truncate("↑/↓  PageUp/PageDown  Home/End", width)));
 			}
-			return { width, height, header, body, footer, pageSize: Math.max(0, height - header.length - footer.length) };
+			return { width, height, thread, running, header, body, footer, pageSize: Math.max(0, height - header.length - footer.length) };
+		}
+
+		function liveRows(turn: RunningTurn, width: number) {
+			const rows: string[] = [];
+			for (const text of turn.previous) rows.push(...markdown(text, width), "");
+			const text = turn.current ? assistantText(turn.current) : "";
+			if (text) rows.push(...markdown(text, width));
+			if (turn.working) rows.push(theme.fg("dim", "working…"));
+			return rows;
 		}
 
 		let cached: HistoryLayout | undefined;
-		let fromEnd = 0;
+		let scrollTop: number | undefined;
+		let maxScroll = 0;
+		function scrollBy(offset: number) {
+			const next = Math.max(0, Math.min(scrollTop ?? maxScroll, maxScroll) + offset);
+			scrollTop = next < maxScroll ? next : undefined;
+		}
 		return {
 			render(width: number) {
 				if (width <= 0) return [];
 				const height = ui.size().rows;
-				if (cached?.width !== width || cached.height !== height) cached = layout(width, height);
+				const thread = history.thread();
+				const running = history.running !== undefined;
+				if (cached?.width !== width || cached.height !== height || cached.thread !== thread || cached.running !== running) {
+					cached = layout(width, height, thread, history.running);
+				}
 				const { header, body, footer, pageSize } = cached;
-				const maxScroll = Math.max(0, body.length - pageSize);
-				fromEnd = Math.min(fromEnd, maxScroll);
-				const start = maxScroll - fromEnd;
+				const live = history.running ? liveRows(history.running, width) : undefined;
+				maxScroll = Math.max(0, body.length + (live?.length ?? 0) - pageSize);
+				const start = Math.min(scrollTop ?? maxScroll, maxScroll);
 				const rows = [...header];
-				for (let at = 0; at < pageSize; at++) rows.push(body[start + at] ?? "");
+				for (let at = start; at < start + pageSize; at++) rows.push(body[at] ?? live?.[at - body.length] ?? "");
 				rows.push(...footer);
 				return rows;
 			},
 			handleInput(data: string) {
-				switch (decodeKey(data, { backspaceIsCtrl: false })?.id) {
+				const key = decodeKey(data, { backspaceIsCtrl: false });
+				if (!key || key.kind === "release") return;
+				if (history.running && key.id !== "escape" && key.id !== "r" && keybindings.matches(key, "app.interrupt")) {
+					ctx.abort();
+					return;
+				}
+				switch (key.id) {
 					case "escape":
 					case "enter": done("close"); break;
-					case "r": done("reply"); break;
-					case "up": fromEnd++; break;
-					case "down": fromEnd = Math.max(0, fromEnd - 1); break;
-					case "pageUp": fromEnd += cached?.pageSize ?? 1; break;
-					case "pageDown": fromEnd = Math.max(0, fromEnd - (cached?.pageSize ?? 1)); break;
-					case "home": fromEnd = Infinity; break;
-					case "end": fromEnd = 0; break;
+					case "r": if (!history.running) done("reply"); break;
+					case "up": scrollBy(-1); break;
+					case "down": scrollBy(1); break;
+					case "pageUp": scrollBy(-(cached?.pageSize ?? 1)); break;
+					case "pageDown": scrollBy(cached?.pageSize ?? 1); break;
+					case "home": scrollTop = 0; break;
+					case "end": scrollTop = undefined; break;
 				}
 			},
 		};
-	}, { overlay: true, fullscreen: true });
+	}
+}
+
+function assistantText(message: AssistantMessage) {
+	return message.content.flatMap(block => block.type === "text" ? [block.text] : []).join("\n");
+}
+
+function usesTools(message: AssistantMessage) {
+	return message.stopReason === "toolUse" || message.content.some(block => block.type === "toolCall");
 }
 
 async function loadRun(path: string): Promise<RunFile> {
@@ -228,9 +298,32 @@ export default function annotateThreads(pi: ExtensionAPI) {
 	let busy = false;
 	let threadSend: ThreadSend | undefined;
 	pi.on("agent_view_changed", ({ agentId }) => { subagentFocused = agentId !== undefined; });
+	const currentSend = (ctx: ExtensionContext) =>
+		threadSend && ctx.agent.kind === "main" && ctx.sessionManager.getArtifactsDir() === threadSend.artifacts ? threadSend : undefined;
+	pi.on("message_start", ({ message }, ctx) => {
+		const active = currentSend(ctx);
+		const history = active?.history;
+		const turn = history?.running;
+		if (active?.stage !== "recording" || !history || !turn || message.role !== "assistant") return;
+		const previous = turn.current && assistantText(turn.current);
+		if (previous) turn.previous.push(previous);
+		turn.current = undefined;
+		turn.timestamp = message.timestamp;
+		turn.working = false;
+		history.refresh?.();
+	});
+	pi.on("message_update", ({ message, assistantMessageEvent }, ctx) => {
+		const active = currentSend(ctx);
+		const history = active?.history;
+		const turn = history?.running;
+		if (active?.stage !== "recording" || !history || !turn || message.role !== "assistant" || turn.timestamp !== message.timestamp
+			|| assistantMessageEvent.type !== "text_delta") return;
+		turn.current = message;
+		history.refresh?.();
+	});
 	pi.on("message_end", async ({ message }, ctx) => {
-		const active = threadSend;
-		if (!active || ctx.agent.kind !== "main" || ctx.sessionManager.getArtifactsDir() !== active.artifacts) return;
+		const active = currentSend(ctx);
+		if (!active) return;
 		if (message.role === "user" && !message.synthetic && message.attribution !== "agent") {
 			if (active.stage === "recording") active.stage = "ended";
 			if (active.stage !== "waiting") return;
@@ -241,6 +334,14 @@ export default function annotateThreads(pi: ExtensionAPI) {
 			}
 		} else if (message.role === "assistant" && active.stage === "recording") {
 			active.assistant = message;
+			const history = active.history;
+			const turn = history?.running;
+			if (history && turn) {
+				turn.timestamp = undefined;
+				turn.current = message;
+				turn.working = message.stopReason !== "aborted" && message.stopReason !== "error" && usesTools(message);
+				history.refresh?.();
+			}
 		}
 	});
 	pi.on("session_tree", async ({ oldLeafId }, ctx) => {
@@ -279,8 +380,8 @@ export default function annotateThreads(pi: ExtensionAPI) {
 			const path = join(artifacts, stateFile);
 			busy = true;
 			try {
-				const send: SendPrompt = async (prompt, record) => {
-					const active: ThreadSend = { artifacts, stage: "waiting", record };
+				const send: SendPrompt = async (prompt, record, history) => {
+					const active: ThreadSend = { artifacts, stage: "waiting", record, history };
 					threadSend = active;
 					let failure: { error: unknown } | undefined;
 					try {
@@ -295,12 +396,12 @@ export default function annotateThreads(pi: ExtensionAPI) {
 					const assistant = active.assistant;
 					const interrupted = assistant?.stopReason === "aborted"
 						|| failure?.error instanceof Error && failure.error.name === "AbortError";
-					const toolOnly = assistant?.stopReason === "toolUse" || assistant?.content.some(block => block.type === "toolCall");
+					const toolOnly = assistant && usesTools(assistant);
 					const status = interrupted ? "interrupted"
 						: failure || assistant?.stopReason === "error" ? "error"
 						: !assistant || toolOnly ? "interrupted" : "complete";
 					const answer = assistant && (!toolOnly || assistant.stopReason === "error" || assistant.stopReason === "aborted")
-						? assistant.content.flatMap(block => block.type === "text" ? [block.text] : []).join("\n")
+						? assistantText(assistant)
 						: "";
 					return { answer, status };
 				};
@@ -333,7 +434,7 @@ async function runCommand(ctx: ExtensionCommandContext, send: SendPrompt, path: 
 		return inMainView();
 	}
 
-	async function sendAtAnchor(run: Run, prompt: string, afterSend: (firstId: string, leafId: string) => Promise<void>) {
+	async function sendAtAnchor(run: Run, prompt: string, afterSend: (firstId: string, leafId: string) => Promise<void>, history?: ThreadHistory) {
 		if (ctx.sessionManager.getLeafId() !== run.anchorId && !await navigate(run.anchorId)) return;
 		if (ctx.sessionManager.getLeafId() !== run.anchorId) {
 			ctx.ui.notify("Cannot send directly below the annotated reply", "warning");
@@ -351,7 +452,7 @@ async function runCommand(ctx: ExtensionCommandContext, send: SendPrompt, path: 
 				await checkpoint;
 			}
 		};
-		const result = await send(prompt, record);
+		const result = await send(prompt, record, history);
 		await record(ctx);
 		if (!checkpoint) {
 			ctx.ui.notify("The message was not added below the annotated reply", "warning");
@@ -360,19 +461,40 @@ async function runCommand(ctx: ExtensionCommandContext, send: SendPrompt, path: 
 		return result;
 	}
 
+	async function runThreadTurn(run: Run, index: number, kind: RunningTurn["kind"], question: string, sendTurn: (history: ThreadHistory) => Promise<void>) {
+		const history: ThreadHistory = { thread: () => run.threads[index]! };
+		if (ctx.mode === "tui") history.running = { kind, question, previous: [], working: false };
+		const view = showThreadHistory(ctx, history, index, run.threads.length);
+		const [action] = await Promise.all([view, (async () => {
+			try {
+				await sendTurn(history);
+				if (history.thread().status === "pending" || !inMainView()) return;
+				history.running = undefined;
+				history.refresh?.();
+			} finally {
+				if (history.running) history.close?.();
+			}
+		})()]);
+		return action;
+	}
+
 	async function selectThread(run: Run, index: number) {
 		await ctx.waitForIdle();
 		if (!inMainView()) return;
 		const previous = await rememberThread(path, run, ctx.sessionManager.getBranch());
 		const selected = run.threads[index]!;
+		let action: HistoryAction | undefined;
 		if (selected.status === "pending") {
-			const result = await sendAtAnchor(run, threadPrompt(selected, index, run.threads.length), async (firstId, leafId) => {
-				run.threads[index] = { ...selected, status: "open", firstId, leafId, log: [] };
-				await saveRun(path, run);
+			action = await runThreadTurn(run, index, "note", selected.note, async history => {
+				const result = await sendAtAnchor(run, threadPrompt(selected, index, run.threads.length), async (firstId, leafId) => {
+					run.threads[index] = { ...selected, status: "open", firstId, leafId, log: [] };
+					await saveRun(path, run);
+				}, history);
+				const started = run.threads[index]!;
+				if (result && started.status !== "pending") {
+					await appendTurn(run, index, started, { ...result, kind: "note", question: selected.note });
+				}
 			});
-			const started = run.threads[index]!;
-			if (started.status === "pending") return;
-			if (result) await appendTurn(run, index, started, { ...result, kind: "note", question: selected.note });
 		} else if (previous !== index) {
 			const target = ctx.sessionManager.getEntry(selected.leafId);
 			if (target && !isUserMessageEntry(target) && !await navigate(selected.leafId)) return;
@@ -380,7 +502,8 @@ async function runCommand(ctx: ExtensionCommandContext, send: SendPrompt, path: 
 
 		while (inMainView()) {
 			const thread = run.threads[index]!;
-			if (thread.status === "pending" || await showThreadHistory(ctx, thread, index, run.threads.length) !== "reply") return;
+			if (thread.status === "pending" || (action ?? await showThreadHistory(ctx, { thread: () => thread }, index, run.threads.length)) !== "reply") return;
+			action = undefined;
 			const question = (await ctx.ui.input(`Reply to thread ${index + 1}`))?.trim();
 			if (!question) continue;
 			await ctx.waitForIdle();
@@ -397,8 +520,10 @@ async function runCommand(ctx: ExtensionCommandContext, send: SendPrompt, path: 
 					continue;
 				}
 			}
-			const result = await send(threadReplyPrompt(thread, index, run.threads.length, question));
-			if (result) await appendTurn(run, index, thread, { ...result, kind: "reply", question });
+			action = await runThreadTurn(run, index, "reply", question, async history => {
+				const result = await send(threadReplyPrompt(thread, index, run.threads.length, question), undefined, history);
+				if (result) await appendTurn(run, index, thread, { ...result, kind: "reply", question });
+			});
 		}
 	}
 

@@ -55,11 +55,13 @@ Use Alt+Shift+A or `/annotate-threads` to add notes to the latest assistant repl
 | `/annotate-threads done` on a thread | Draft a conclusion from the thread log. Edit and save the draft to start the next pending thread. Cancel the editor to leave the thread unchanged. |
 | **Send conclusions** | Review and send all conclusions as one message from the original reply. This choice is available after every thread is done. |
 
-The thread view shows the quote, note, and recorded exchanges. Each exchange shows only the final answer, not tool activity or intermediate text. A done thread also shows its saved conclusion. Older runs start with an empty log; the extension does not copy prior messages from the branch.
+The thread view shows the quote, note, and recorded exchanges. Each recorded exchange shows only the final answer, not tool activity or intermediate text. A done thread also shows its saved conclusion. Older runs start with an empty log; the extension does not copy prior messages from the branch.
 
-The view opens at the newest entry. Use Up, Down, PageUp, PageDown, Home or End to scroll. Press Escape or Enter to close the view. Press `r` to enter a thread reply. The reply and answer appear in the transcript, then the view opens with the new exchange. Messages sent from the normal composer never enter the thread log. A reply reopens a done thread and keeps its previous conclusion until you save a new one.
+Press `r` to enter a thread reply. The reply and streamed answer appear in the thread view. The view shows `working…` while the agent uses tools, without showing tool calls or results. You cannot start another reply until the turn ends. Messages sent from the normal composer never enter the thread log. A reply reopens a done thread and keeps its previous conclusion until you save a new one.
 
-Select a pending thread to send its first message. The view opens when the turn ends. If the thread has no reply yet and you leave its branch, use `/tree` to restore it.
+Use Up, Down, PageUp, PageDown, Home or End to scroll. The view follows the newest text until you scroll up. Press End to follow new text again. Press Escape or Enter to close the view. This does not stop the turn or prevent the final answer from entering the log. Use OMP's normal stop key from the main view to stop it.
+
+Select a pending thread to send its first message and see the answer in the thread view. If the thread has no reply yet and you leave its branch, use `/tree` to restore it.
 
 The side turn sends the current conversation context to the model provider. The prompt asks the model to use only the quote, note, and thread log. The editor opens when the draft is ready.
 

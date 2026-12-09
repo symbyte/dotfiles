@@ -12,7 +12,7 @@ type Command = Parameters<ExtensionAPI["registerCommand"]>[1];
 type Shortcut = Parameters<ExtensionAPI["registerShortcut"]>[1];
 type TextBlock = { type: "text"; text: string };
 type ToolCall = { type: "toolCall"; id: string; name: string; arguments: { i: string; path: string } };
-type Message = { role: "user" | "assistant" | "toolResult"; content: (TextBlock | ToolCall)[]; stopReason?: "stop" | "toolUse" | "aborted" | "error" };
+type Message = { role: "user" | "assistant" | "toolResult"; content: (TextBlock | ToolCall)[]; timestamp?: number; stopReason?: "stop" | "toolUse" | "aborted" | "error" };
 type EntryData =
 	| { type: "message"; message: Message }
 	| { type: "custom_message"; display: boolean; content: string }
@@ -20,9 +20,15 @@ type EntryData =
 	| { type: "model_usage" | "compaction" | "branch_summary" };
 type Event = AgentViewChangedEvent
 	| { type: "session_tree"; oldLeafId: string | null; newLeafId: string | null }
-	| { type: "message_end"; message: Message };
+	| { type: "message_start" | "message_end"; message: Message }
+	| { type: "message_update"; message: Message; assistantMessageEvent: { type: "text_delta"; delta: string } };
 type EventHandler = (event: Event, ctx: Context) => void | Promise<void>;
 type Entry = EntryData & { id: string; parentId: string | null };
+type StreamView = {
+	screen(): string | undefined;
+	press(key: string): void;
+	update(text: string, delta?: string): Promise<void>;
+};
 type Scenario = {
 	open?: Context["annotations"]["open"];
 	select?: (choices: string[]) => string | undefined;
@@ -35,6 +41,8 @@ type Scenario = {
 	reply?: (title: string) => string | undefined;
 	viewKey?: (index: number) => string;
 	respond?: (prompt: string) => Message[];
+	stream?: (event: { type: "message_start" | "message_end"; message: Message }, view: StreamView) => Promise<void>;
+	rows?: number;
 	afterReply?: () => void;
 };
 
@@ -101,6 +109,7 @@ function harness(artifacts: string, tree = session(), scenario: Scenario = {}) {
 	const moves: string[] = [];
 	const views: { leafId: string | null; screen: string; overlay: boolean | undefined }[] = [];
 	const handlers = new Map<Event["type"], EventHandler>();
+	let visible: { screen: string; press(key: string): void } | undefined;
 	const emit = async (event: Event) => { await handlers.get(event.type)?.(event, ctx as Context); };
 	async function navigate(id: string, options?: { summarize?: boolean }) {
 		if (scenario.cancelNavigation) return { cancelled: true };
@@ -128,9 +137,23 @@ function harness(artifacts: string, tree = session(), scenario: Scenario = {}) {
 			await admitted;
 			await scenario.beforeReply?.();
 			const answers = scenario.respond?.(prompt) ?? [{ role: "assistant", content: [{ type: "text", text: `Answer to: ${prompt.split("\n")[0]}` }] }];
-			for (const message of answers) {
+			for (const [index, answer] of answers.entries()) {
+				const message = { ...answer, timestamp: index + 1 };
+				const driver: StreamView = {
+					screen: () => visible?.screen,
+					press: key => visible?.press(key),
+					update: (text, delta = text) => emit({
+						type: "message_update", message: { ...message, content: [{ type: "text", text }] },
+						assistantMessageEvent: { type: "text_delta", delta },
+					}),
+				};
+				const start = { type: "message_start", message } as const;
+				await emit(start);
+				await scenario.stream?.(start, driver);
 				tree.appendEntry({ type: "message", message });
-				await emit({ type: "message_end", message });
+				const end = { type: "message_end", message } as const;
+				await emit(end);
+				await scenario.stream?.(end, driver);
 			}
 			scenario.afterReply?.();
 		},
@@ -161,14 +184,27 @@ function harness(artifacts: string, tree = session(), scenario: Scenario = {}) {
 				factory: (...args: Parameters<Parameters<Context["ui"]["custom"]>[0]>) => { render(width: number): string[]; handleInput(data: string): void },
 				options?: Parameters<Context["ui"]["custom"]>[1],
 			) => {
-				const ui = { size: () => ({ columns: 100, rows: 80 }), requestRender() {}, suspend: async <T>(run: () => T) => run() };
 				const result = Promise.withResolvers<unknown>();
 				let closed = false;
-				const view = factory(ui, currentTheme(), new KeybindingsManager(), value => { closed = true; result.resolve(value); });
-				const screen = view.render(100).map(row => Bun.stripANSI(row).trimEnd()).join("\n");
-				views.push({ leafId: tree.getLeafId(), screen, overlay: options?.overlay });
-				view.handleInput(scenario.viewKey?.(views.length) ?? "\x1b");
-				if (!closed) view.handleInput("\x1b");
+				let ready = false;
+				const frame = { screen: "", press(key: string) { if (!closed) view.handleInput(key); render(); } };
+				function render() {
+					if (closed) return;
+					frame.screen = view.render(100).map(row => Bun.stripANSI(row).trimEnd()).join("\n");
+					if (ready || frame.screen.includes("running · Esc close view")) return;
+					ready = true;
+					views.push({ leafId: tree.getLeafId(), screen: frame.screen, overlay: options?.overlay });
+					frame.press(scenario.viewKey?.(views.length) ?? "\x1b");
+					if (!closed) frame.press("\x1b");
+				}
+				const ui = { size: () => ({ columns: 100, rows: scenario.rows ?? 80 }), requestRender: render, suspend: async <T>(run: () => T) => run() };
+				const view = factory(ui, currentTheme(), new KeybindingsManager(), value => {
+					closed = true;
+					visible = undefined;
+					result.resolve(value);
+				});
+				visible = frame;
+				render();
 				return result.promise;
 			},
 			select: async (_title: string, choices: string[]) => {
@@ -345,6 +381,105 @@ export default async function verifyAnnotateThreads(): Promise<void> {
 			assert.match(finish.sidePrompts[0] ?? "", /Use a shared cache[\s\S]*Who owns invalidation\?[\s\S]*You: How do we check the rollback\?\nAgent \(complete\):[\s\S]*Use the previous version\./);
 			assert.match(finish.sidePrompts[0] ?? "", /only on (?:the|this) thread log/i);
 			assert.doesNotMatch(finish.sidePrompts[0] ?? "", /Branch-only|I will check|Reading rollback steps|Tool output|Discuss only this note|Reply in annotation thread|Ignore other work/);
+		});
+
+		await check("a reply streams in the view, hides tools, and leaves only the final answer", async () => {
+			const dir = join(root, "live-reply");
+			const tree = session();
+			await harness(dir, tree, { open: async () => feedback() }).command();
+			const frames = new Map<string, string>();
+			const reply = harness(dir, tree, {
+				select: choices => choices[0],
+				viewKey: index => index === 1 ? "r" : "\x1b",
+				reply: () => "Show the rollback.",
+				respond: () => toolTurn("Show the rollback."),
+				async stream({ type, message }, view) {
+					if (type === "message_start" && message.stopReason === "toolUse") {
+						await view.update("I will check");
+						await view.update("I will check the", " the");
+						frames.set("text", view.screen() ?? "");
+						view.press("r");
+						frames.set("after r", view.screen() ?? "");
+					} else if (type === "message_end" && message.stopReason === "toolUse") {
+						frames.set("tool", view.screen() ?? "");
+					} else if (type === "message_start" && message.stopReason === "stop") {
+						await view.update("The answer is");
+						frames.set("continuation", view.screen() ?? "");
+					}
+				},
+			});
+			await reply.command();
+			const streamed = frames.get("text") ?? "";
+			assert.match(streamed, /You\nShow the rollback\.\n\nAgent · running\nI will check the\n/);
+			assert.match(streamed, /running · Esc close view \(the turn keeps running\)/);
+			assert.equal(frames.get("after r"), streamed);
+			assert.deepEqual(reply.replyTitles, ["Reply to thread 1"]);
+			const tool = frames.get("tool") ?? "";
+			assert.match(tool, /I will check the rollback steps\.\nworking…/);
+			assert.doesNotMatch(tool, /\bread\b|verify-read|runbook\.md|Reading rollback steps|Tool output/);
+			const continuation = frames.get("continuation") ?? "";
+			assert.match(continuation, /Agent · running\n[\s\S]*The answer is/);
+			assert.doesNotMatch(continuation, /working…/);
+			const final = reply.views[1]?.screen ?? "";
+			assert.match(final, /You\nShow the rollback\.\n\nAgent\nFinal decision for Show the rollback\.\nUse the previous version\./);
+			assert.match(final, /r reply · Esc close/);
+			assert.doesNotMatch(final, /I will check|The answer is|working…|Agent · running/);
+		});
+
+		await check("Esc closes a live reply without discarding the final recorded turn", async () => {
+			const dir = join(root, "close-live-reply");
+			const tree = session();
+			await harness(dir, tree, { open: async () => feedback() }).command();
+			let beforeClose: string | undefined;
+			let afterClose: string | undefined;
+			const reply = harness(dir, tree, {
+				select: choices => choices[0],
+				viewKey: index => index === 1 ? "r" : "\x1b",
+				reply: () => "Keep this reply.",
+				respond: () => [{ role: "assistant", content: [{ type: "text", text: "Recorded after close." }] }],
+				async stream({ type }, view) {
+					if (type !== "message_start") return;
+					await view.update("Still working");
+					beforeClose = view.screen();
+					view.press("\x1b");
+					await view.update("Still working after close", " after close");
+					afterClose = view.screen();
+				},
+			});
+			await reply.command();
+			assert.match(beforeClose ?? "", /Agent · running\nStill working/);
+			assert.equal(afterClose, undefined);
+			assert.equal(reply.views.length, 1, "the closed view must not reopen after the answer");
+			assert.deepEqual((await readState(dir)).threads[0].log.at(-1), {
+				kind: "reply", question: "Keep this reply.", answer: "Recorded after close.", status: "complete",
+			});
+		});
+
+		await check("a pending thread streams and keeps its scroll position when scrolled up", async () => {
+			const frames = new Map<string, string>();
+			const paragraphs = (count: number) => Array.from({ length: count }, (_, index) => `Progress line ${index + 1}.`).join("\n\n");
+			const pending = harness(join(root, "scroll-live-note"), session(), {
+				open: async () => feedback(),
+				rows: 12,
+				respond: () => [{ role: "assistant", content: [{ type: "text", text: "Finished note." }] }],
+				async stream({ type }, view) {
+					if (type !== "message_start") return;
+					await view.update(paragraphs(12));
+					frames.set("tail", view.screen() ?? "");
+					view.press("\x1b[H");
+					frames.set("top", view.screen() ?? "");
+					await view.update(paragraphs(20));
+					frames.set("held", view.screen() ?? "");
+					view.press("\x1b[F");
+					frames.set("end", view.screen() ?? "");
+				},
+			});
+			await pending.command();
+			assert.match(frames.get("tail") ?? "", /Progress line 12\./);
+			assert.match(frames.get("top") ?? "", /Agent · running\nProgress line 1\./);
+			assert.equal(frames.get("held"), frames.get("top"));
+			assert.match(frames.get("end") ?? "", /Progress line 20\./);
+			assert.match(pending.views[0]?.screen ?? "", /Agent\nFinished note\./);
 		});
 
 		for (const [name, stopReason, status] of [
