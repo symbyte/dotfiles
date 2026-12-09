@@ -58,6 +58,11 @@ commands, and architectural decisions in the repository.
   finished foreground call on the content you push. This full run overrides
   the harness's advice to run only the narrowest check; run it once, right
   before the push.
+- Before you rebase, reset or force-push a branch, read `agent://peers`. If
+  another running session works in the same worktree, it can rewrite the same
+  branches: ask me which session owns them. A subagent stops and names that
+  session in its hand-off. A peer's "last activity" time does not show that it
+  is idle.
 
 ## Tests
 
