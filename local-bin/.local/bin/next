@@ -76,6 +76,7 @@ open_blockers="[.[] | select(.type == \"blocks\") | .issue
 row="[.identifier, .priority, .priorityLabel, .state.name, .state.type, ($owner), .team.key, .title,
     (.title | ascii_downcase | gsub(\"[\u0027\u2019]\"; \"\") | gsub(\"[^a-z0-9]+\"; \"-\") | gsub(\"^-+|-+\$\"; \"\"))]
     | @tsv"
+blocker_rows="$open_blockers | $order[] | $row"
 
 declare -A priority=() label=() state=() kind=() assignee=() team=() title=() slug=()
 # Open blockers per ticket, space-separated in priority order; unset until known.
@@ -85,31 +86,62 @@ declare -A blockers=()
 remember() {
     local id p l s k a t ti sl
     remembered=()
-    while IFS=$'\t' read -r id p l s k a t ti sl; do
+    while IFS=$'\t' read -r id p l s k a t ti sl && [[ -n "$id" ]]; do
         priority[$id]=$p label[$id]=$l state[$id]=$s kind[$id]=$k assignee[$id]=$a team[$id]=$t
         title[$id]=$ti slug[$id]=$sl
         remembered+=("$id")
     done
 }
 
-response="$(linear_cli api --variable "id=$view" "query(\$id: String!) { customView(id: \$id) {
-    issues(first: 250) { nodes { $fields } } } }")"
-remember < <(jq -r ".data.customView.issues.nodes | $order[] | $row" <<<"$response")
-queue=("${remembered[@]}")
+remember_blockers() {
+    remember
+    blockers[$1]="${remembered[*]}"
+}
+
+view_relation_limit=25
+after=null
+issue_pages=()
+while :; do
+    response="$(linear_cli api --variable "id=$view" --variable "after=$after" \
+        "query(\$id: String!, \$after: String) { customView(id: \$id) {
+        issues(first: 60, after: \$after) {
+            pageInfo { hasNextPage endCursor }
+            nodes { $fields inverseRelations(first: $view_relation_limit) { nodes { type issue { $fields } } } }
+        } } }")" || fail "could not load tickets from Pick up next (cursor: $after)"
+    page="$(jq -cer '
+        .data.customView.issues
+        | select(.nodes | type == "array")
+        | select(.pageInfo | .hasNextPage == false
+            or (.hasNextPage == true and (.endCursor | type == "string" and length > 0)))
+        | (if .pageInfo.hasNextPage then .pageInfo.endCursor else null end), .nodes
+    ' <<<"$response")" || fail "invalid response for Pick up next (cursor: $after): expected issue nodes and page info"
+    issue_pages+=("${page#*$'\n'}")
+    after="${page%%$'\n'*}"
+    [[ "$after" != null ]] || break
+done
+
+view_rows="$(printf '%s\n' "${issue_pages[@]}" | jq -ser --argjson limit "$view_relation_limit" "
+    add as \$issues
+    | (\$issues | $order[] | $row), \"\",
+      (\$issues[] | .identifier as \$id | .inverseRelations.nodes | arrays | select(length < \$limit)
+        | \$id, ($blocker_rows), \"\")
+")" || fail "could not read ticket rows from Pick up next"
+{
+    remember
+    queue=("${remembered[@]}")
+    while IFS= read -r id; do
+        remember_blockers "$id"
+    done
+} <<<"$view_rows"
 
 load_blockers() {
     local id="$1" relations rows
     relations="$(linear_cli api --variable "id=$id" "query(\$id: String!) { issue(id: \$id) {
         inverseRelations(first: 250) { nodes { type issue { $fields } } } } }")" \
         || fail "could not load blockers for $id"
-    rows="$(jq -er ".data.issue.inverseRelations.nodes | arrays | $open_blockers
-        | $order | map($row) | join(\"\n\")" <<<"$relations")" || fail "could not load blockers for $id"
-    if [[ -n "$rows" ]]; then
-        remember <<<"$rows"
-        blockers[$id]="${remembered[*]}"
-    else
-        blockers[$id]=''
-    fi
+    rows="$(jq -er ".data.issue.inverseRelations.nodes | arrays | [$blocker_rows] | join(\"\n\")" \
+        <<<"$relations")" || fail "could not load blockers for $id"
+    remember_blockers "$id" <<<"$rows"
 }
 
 declare -A sessions=()
