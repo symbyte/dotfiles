@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs";
 import { lstat, readdir, readFile, readlink, realpath } from "node:fs/promises";
-import type { BigIntStats } from "node:fs";
+import type { BigIntStats, Dirent } from "node:fs";
 import { basename, isAbsolute, join, relative, sep } from "node:path";
 import type { FileContents } from "./baseline.ts";
 
@@ -135,7 +135,14 @@ const repositoriesUnder = async (directory: string): Promise<string[]> => {
 			roots.push(path);
 			continue;
 		}
-		for (const entry of await readdir(path, { withFileTypes: true })) {
+		let children: Dirent[];
+		try {
+			children = await readdir(path, { withFileTypes: true });
+		} catch (error) {
+			if (error instanceof Error && "code" in error && (error.code === "EACCES" || error.code === "EPERM")) continue;
+			throw error;
+		}
+		for (const entry of children) {
 			if (entry.isDirectory()) pending.push(join(path, entry.name));
 		}
 	}

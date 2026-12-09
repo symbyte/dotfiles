@@ -1,9 +1,10 @@
 import { expect, test } from "bun:test";
-import { chmod, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
 import delegateCode from "../../hooks/pre/delegate-code.ts";
+import { captureTrees } from "../../session-baseline/working-tree.ts";
 
 const inRepository = async (run: (cwd: string) => Promise<void>) => {
 	const cwd = await mkdtemp(join(tmpdir(), "delegate-code-"));
@@ -19,6 +20,26 @@ const execute = (cwd: string, command: string[]) => {
 	const result = Bun.spawnSync(command, { cwd });
 	expect(result.stderr.toString()).toBe("");
 	expect(result.exitCode).toBe(0);
+};
+
+const inDirectoryWithUnreadableSibling = async (run: (cwd: string, repository: string) => Promise<void>) => {
+	const cwd = await mkdtemp(join(tmpdir(), "delegate-code-"));
+	const repository = join(cwd, "repository");
+	const unreadable = join(cwd, "unreadable");
+	try {
+		await mkdir(repository);
+		execute(repository, ["git", "--no-pager", "init", "-q"]);
+		await mkdir(unreadable, { mode: 0o700 });
+		try {
+			await chmod(unreadable, 0o000);
+			await expect(readdir(unreadable)).rejects.toMatchObject({ code: expect.stringMatching(/^(EACCES|EPERM)$/) });
+			await run(cwd, repository);
+		} finally {
+			await chmod(unreadable, 0o700);
+		}
+	} finally {
+		await rm(cwd, { recursive: true, force: true });
+	}
 };
 
 const commitFixture = (cwd: string) => execute(cwd, ["git", "--no-pager", "-c", "user.name=Gate Test", "-c", "user.email=gate@example.test", "-c", "commit.gpgsign=false", "commit", "-qm", "Fixture"]);
@@ -41,6 +62,24 @@ const toolSession = (cwd: string, kind: "main" | "sub") => {
 		warnings,
 	};
 };
+
+const permissionTest = test.skipIf(process.getuid?.() === 0);
+
+permissionTest("captureTrees finds a nested repository beside an unreadable folder", async () => inDirectoryWithUnreadableSibling(async (cwd, repository) => {
+	expect(await captureTrees(cwd)).toEqual([{ tree: expect.objectContaining({ root: await realpath(repository) }) }]);
+}));
+
+permissionTest("a main-session Bash call can run outside Git beside an unreadable folder", async () => inDirectoryWithUnreadableSibling(async (cwd, repository) => {
+	const session = toolSession(cwd, "main");
+	const command = "printf 'export const a = 1;\\n' > repository/a.ts";
+	const event = { toolName: "bash", toolCallId: "1", input: { command } };
+	expect(await session.call(event)).toBeUndefined();
+	execute(cwd, ["bash", "-c", command]);
+	const result = await session.result(event);
+	expect(await Bun.file(join(repository, "a.ts")).exists()).toBe(false);
+	expect(result?.additionalContext).toContain("undone");
+	expect(session.warnings).toEqual([]);
+}));
 
 test.each([
 	["main-session Bash code write is undone", "main", "a.ts", false],
