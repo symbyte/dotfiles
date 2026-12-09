@@ -55,6 +55,7 @@ type RunningTurn = Pick<ThreadTurn, "kind" | "question"> & {
 	working: boolean;
 };
 type ThreadHistory = {
+	index: number;
 	thread: () => Thread;
 	running?: RunningTurn;
 	refresh?: () => void;
@@ -63,28 +64,42 @@ type ThreadHistory = {
 type HistoryLayout = {
 	width: number;
 	height: number;
+	index: number;
 	thread: Thread;
 	running: boolean;
 	editorHeight: number;
+	instructions: string;
+	notice?: { text: string; color: "dim" | "error" };
 	header: string[];
 	body: string[];
 	footer: string[];
 	pageSize: number;
 };
+type EditConclusion = (draft: string) => Promise<string | undefined>;
+type ConclusionResult =
+	| { kind: "cancelled" | "review" | "unfinished" }
+	| { kind: "next"; index: number }
+	| { kind: "warning"; message: string };
 
 const stateFile = "annotate-threads.json";
 const wholeReply = "(the whole reply)";
 const sendConclusionsLabel = "Send conclusions";
 const abandonLabel = "Abandon threads";
 
-async function showThreadHistory(ctx: ExtensionContext, history: ThreadHistory, index: number, total: number, reply: (question: string) => void) {
+async function showThreadHistory(
+	ctx: ExtensionContext, history: ThreadHistory, total: number,
+	reply: (question: string) => void,
+	conclude: (edit: EditConclusion, signal: AbortSignal) => Promise<string | undefined>,
+) {
 	if (ctx.mode !== "tui") return;
+	let conclusion: Promise<void> | undefined;
 	try {
 		await ctx.ui.custom<void>(createView, { overlay: true, fullscreen: true });
 	} finally {
 		history.running = undefined;
 		history.refresh = undefined;
 		history.close = undefined;
+		await conclusion;
 	}
 
 	function createView(...[ui, theme, keybindings, done]: Parameters<Parameters<typeof ctx.ui.custom<void>>[0]>) {
@@ -92,18 +107,18 @@ async function showThreadHistory(ctx: ExtensionContext, history: ThreadHistory, 
 		history.close = () => done(undefined);
 		const clean = (text: string) => replaceTabs(sanitizeText(text));
 		const markdown = (text: string, width: number) => renderMarkdownFrame(clean(text), width, { theme, hyperlinks: false }).rows;
-		function layout(width: number, height: number, thread: Thread, turn: RunningTurn | undefined, editorHeight: number): HistoryLayout {
+		function layout(width: number, height: number, thread: Thread, editorHeight: number, instructions: string): HistoryLayout {
+			const index = history.index;
+			const turn = history.running;
 			const running = turn !== undefined;
-			const instructions = editorHeight ? `Reply to thread ${index + 1} · Enter send · Shift+Enter new line · Esc cancel`
-				: running ? "running · Esc close view (the turn keeps running)"
-				: thread.status === "done" ? "r reply to reopen · Esc close"
-				: "r reply · Esc close · /annotate-threads done to conclude";
+			const footer = progress ? [theme.fg("dim", truncate(instructions, width))] : wrap(instructions, width);
 			const header = [theme.style("strong", theme.fg("accent", truncate(`Thread ${index + 1} of ${total} · ${thread.status}`, width)))];
 			const annotation = [
 				...markdown(`Quote: ${thread.quote ?? wholeReply}`, width),
 				...wrap(clean(`Note: ${thread.note}`), width),
 			];
-			const footer = wrap(instructions, width).slice(0, Math.max(0, height - editorHeight - 2));
+			if (notice) footer.unshift(theme.fg(notice.color, truncate(clean(notice.text.replace(/\s+/g, " ")).trim(), width)));
+			footer.length = Math.min(footer.length, Math.max(0, height - editorHeight - 2));
 			const pinAnnotation = annotation.length * 2 <= height - footer.length - editorHeight - 2;
 			const body: string[] = pinAnnotation ? [] : annotation;
 			if (pinAnnotation) header.push(...annotation, "");
@@ -128,7 +143,7 @@ async function showThreadHistory(ctx: ExtensionContext, history: ThreadHistory, 
 				footer.unshift("");
 				footer.push(theme.fg("dim", truncate("↑/↓  PageUp/PageDown  Home/End", width)));
 			}
-			return { width, height, thread, running, editorHeight, header, body, footer,
+			return { width, height, index, thread, running, editorHeight, instructions, notice, header, body, footer,
 				pageSize: Math.max(0, height - header.length - footer.length - editorHeight) };
 		}
 
@@ -145,8 +160,11 @@ async function showThreadHistory(ctx: ExtensionContext, history: ThreadHistory, 
 		let scrollTop: number | undefined;
 		let maxScroll = 0;
 		let editor: ReturnType<typeof openEditor> | undefined;
-		function openEditor() {
-			const draft = signal({ text: "", cursor: 0 });
+		let draftAbort: AbortController | undefined;
+		let progress: "drafting" | "saving" | undefined;
+		let notice: HistoryLayout["notice"];
+		function openEditor(text: string, label: string, finish: (text?: string) => void) {
+			const draft = signal({ text, cursor: text.length });
 			const node = jsx("editor", {
 				prompt: "> ",
 				text: () => draft().text,
@@ -161,6 +179,8 @@ async function showThreadHistory(ctx: ExtensionContext, history: ThreadHistory, 
 			const env = staticEnvironment(theme);
 			const input = widgetContext([node], { focus: () => {}, pageRows: 3 });
 			return {
+				label,
+				finish,
 				text: () => draft().text,
 				rows: (width: number, height: number) => paintNode(env, node, width, height).rows,
 				key: (key: NonNullable<ReturnType<typeof decodeKey>>) => fieldWidget.key?.(node, key, input),
@@ -171,9 +191,42 @@ async function showThreadHistory(ctx: ExtensionContext, history: ThreadHistory, 
 				dispose: () => node.dispose(),
 			};
 		}
-		function closeEditor() {
-			editor?.dispose();
+		function closeEditor(text?: string) {
+			if (!editor) return;
+			const field = editor;
 			editor = undefined;
+			field.dispose();
+			field.finish(text);
+		}
+		function startConclusion() {
+			const abort = new AbortController();
+			draftAbort = abort;
+			notice = undefined;
+			progress = "drafting";
+			conclusion = (async () => {
+				try {
+					const message = await conclude(draft => {
+						if (abort.signal.aborted) return Promise.resolve(undefined);
+						const review = Promise.withResolvers<string | undefined>();
+						progress = undefined;
+						editor = openEditor(draft, `Conclusion for thread ${history.index + 1} · Enter save · Shift+Enter new line · Esc cancel`, text => {
+							if (text !== undefined) progress = "saving";
+							review.resolve(text);
+						});
+						ui.requestRender();
+						return review.promise;
+					}, abort.signal);
+					if (message) notice = { text: message, color: "dim" };
+				} catch (error) {
+					notice = { text: error instanceof Error ? error.message : String(error), color: "error" };
+				} finally {
+					progress = undefined;
+					draftAbort = undefined;
+					conclusion = undefined;
+					if (!abort.signal.aborted) ui.requestRender();
+				}
+			})();
+			ui.requestRender();
 		}
 		function scrollBy(offset: number) {
 			const next = Math.max(0, Math.min(scrollTop ?? maxScroll, maxScroll) + offset);
@@ -185,11 +238,19 @@ async function showThreadHistory(ctx: ExtensionContext, history: ThreadHistory, 
 				const height = ui.size().rows;
 				const thread = history.thread();
 				const running = history.running !== undefined;
+				const instructions = editor?.label
+					?? (progress === "drafting" ? "Drafting conclusion…"
+						: progress === "saving" ? "Saving conclusion…"
+						: running ? "running · Esc close view (the turn keeps running)"
+						: thread.status === "done" ? "r reply to reopen · Esc close"
+						: "r reply · d conclude · Esc close");
+				if (cached?.index !== history.index) scrollTop = undefined;
 				const input = editor?.rows(width, Math.max(1, height - 3));
 				const editorHeight = input?.length ?? 0;
 				if (cached?.width !== width || cached.height !== height || cached.thread !== thread || cached.running !== running
-					|| cached.editorHeight !== editorHeight) {
-					cached = layout(width, height, thread, history.running, editorHeight);
+					|| cached.index !== history.index || cached.editorHeight !== editorHeight
+					|| cached.instructions !== instructions || cached.notice !== notice) {
+					cached = layout(width, height, thread, editorHeight, instructions);
 				}
 				const { header, body, footer, pageSize } = cached;
 				const live = history.running ? liveRows(history.running, width) : undefined;
@@ -211,23 +272,30 @@ async function showThreadHistory(ctx: ExtensionContext, history: ThreadHistory, 
 				if (editor && key.id !== "pageUp" && key.id !== "pageDown") {
 					if (widgetKeyMatches(key, "select.cancel")) closeEditor();
 					else if (getKeybindings().matches(key, "tui.input.submit")) {
-						const question = editor.text().trim();
-						if (question) {
-							closeEditor();
-							scrollTop = undefined;
-							reply(question);
-						}
+						const text = editor.text();
+						if (text.trim()) closeEditor(text);
 					} else editor.key(key);
 					return;
 				}
-				if (history.running && key.id !== "escape" && key.id !== "r" && keybindings.matches(key, "app.interrupt")) {
+				if (history.running && key.id !== "escape" && key.id !== "r" && key.id !== "d" && keybindings.matches(key, "app.interrupt")) {
 					ctx.abort();
 					return;
 				}
 				switch (key.id) {
-					case "escape":
-					case "enter": history.close?.(); break;
-					case "r": if (!history.running && history.thread().status !== "pending") editor = openEditor(); break;
+					case "escape": if (progress !== "saving") history.close?.(); break;
+					case "enter": if (!progress) history.close?.(); break;
+					case "r":
+						if (!conclusion && !history.running && history.thread().status !== "pending") {
+							editor = openEditor("", `Reply to thread ${history.index + 1} · Enter send · Shift+Enter new line · Esc cancel`, text => {
+								if (text === undefined) return;
+								scrollTop = undefined;
+								reply(text.trim());
+							});
+						}
+						break;
+					case "d":
+						if (!conclusion && !history.running && history.thread().status === "open" && ctx.isIdle()) startConclusion();
+						break;
 					case "up": scrollBy(-1); break;
 					case "down": scrollBy(1); break;
 					case "pageUp": scrollBy(-(cached?.pageSize ?? 1)); break;
@@ -236,7 +304,10 @@ async function showThreadHistory(ctx: ExtensionContext, history: ThreadHistory, 
 					case "end": scrollTop = undefined; break;
 				}
 			},
-			dispose: closeEditor,
+			dispose() {
+				draftAbort?.abort();
+				closeEditor();
+			},
 		};
 	}
 }
@@ -531,7 +602,7 @@ async function runCommand(ctx: ExtensionCommandContext, send: SendPrompt, path: 
 			const target = ctx.sessionManager.getEntry(selected.leafId);
 			if (target && !isUserMessageEntry(target) && !await navigate(selected.leafId)) return;
 		}
-		const history: ThreadHistory = { thread: () => run.threads[index]! };
+		const history: ThreadHistory = { index, thread: () => run.threads[history.index]! };
 		let turn: Promise<void> | undefined;
 		let failure: { error: unknown } | undefined;
 		function startTurn(kind: RunningTurn["kind"], question: string, sendTurn: () => Promise<void>) {
@@ -550,7 +621,9 @@ async function runCommand(ctx: ExtensionCommandContext, send: SendPrompt, path: 
 				}
 			});
 		}
-		if (selected.status === "pending") {
+		function startPendingThread(index: number) {
+			const selected = run.threads[index]!;
+			if (selected.status !== "pending") return;
 			startTurn("note", selected.note, async () => {
 				const result = await sendAtAnchor(run, threadPrompt(selected, index, run.threads.length), async (firstId, leafId) => {
 					run.threads[index] = { ...selected, status: "open", firstId, leafId, log: [] };
@@ -564,6 +637,7 @@ async function runCommand(ctx: ExtensionCommandContext, send: SendPrompt, path: 
 		}
 
 		function sendReply(question: string) {
+			const index = history.index;
 			const thread = run.threads[index]!;
 			if (thread.status === "pending") return;
 			startTurn("reply", question, async () => {
@@ -588,12 +662,31 @@ async function runCommand(ctx: ExtensionCommandContext, send: SendPrompt, path: 
 				if (result) await appendTurn(run, index, thread, { ...result, kind: "reply", question });
 			});
 		}
+
+		let reviewAll = false;
+		async function concludeInline(edit: EditConclusion, signal: AbortSignal) {
+			const result = await concludeThread(run, history.index, edit, signal);
+			if (result.kind === "warning") return result.message;
+			if (result.kind === "unfinished") return "Use /annotate-threads to select an unfinished thread";
+			if (result.kind === "review") {
+				reviewAll = true;
+				history.close?.();
+			} else if (result.kind === "next") {
+				await ctx.waitForIdle();
+				if (signal.aborted || !inMainView()) return;
+				history.index = result.index;
+				startPendingThread(result.index);
+			}
+		}
+
+		startPendingThread(index);
 		try {
-			await showThreadHistory(ctx, history, index, run.threads.length, sendReply);
+			await showThreadHistory(ctx, history, run.threads.length, sendReply, concludeInline);
 		} finally {
 			await turn;
 		}
 		if (failure) throw failure.error;
+		if (reviewAll) await sendConclusions(run);
 	}
 
 	async function appendTurn(run: Run, index: number, thread: StartedThread, turn: ThreadTurn) {
@@ -603,6 +696,44 @@ async function runCommand(ctx: ExtensionCommandContext, send: SendPrompt, path: 
 		await ctx.sessionManager.flush();
 		run.threads[index] = { ...thread, status: "open", leafId, log: [...thread.log, turn] };
 		await saveRun(path, run);
+	}
+
+	async function concludeThread(run: Run, index: number, edit: EditConclusion, signal?: AbortSignal): Promise<ConclusionResult> {
+		const thread = run.threads[index];
+		const branch = ctx.sessionManager.getBranch();
+		const tip = branch.findLast(entry => entry.type !== "model_usage");
+		if (!thread || thread.status === "pending" || !tip || promptBelow(run.anchorId, branch)?.id !== thread.firstId) {
+			return { kind: "warning", message: "Select an annotation thread before concluding it" };
+		}
+		if (!ctx.runEphemeralTurn) throw new Error("This host cannot draft annotation thread conclusions");
+		const { replyText } = await ctx.runEphemeralTurn({
+			promptText: [
+				"In a few lines, state what this annotation thread decided and what must be done. Base the conclusion only on this thread log, not the surrounding conversation. Keep any unresolved points explicit. Do not start the work.",
+				`Quote: ${thread.quote ?? wholeReply}\nNote: ${thread.note}`,
+				"Thread log:",
+				...thread.log.map(turn => {
+					const answer = `Agent (${turn.status}): ${turn.answer}`;
+					return turn.kind === "reply" ? `You: ${turn.question}\n${answer}` : answer;
+				}),
+			].join("\n\n"),
+			signal,
+		});
+		if (signal?.aborted || !inMainView()) return { kind: "cancelled" };
+		const conclusion = await edit(replyText);
+		if (!conclusion?.trim() || signal?.aborted || !inMainView()) return { kind: "cancelled" };
+		const current = ctx.sessionManager.getBranch();
+		const leaf = current.at(-1);
+		if (!leaf || current.findLast(entry => entry.type !== "model_usage")?.id !== tip.id) {
+			return { kind: "warning", message: "The thread changed while its conclusion was open. Run /annotate-threads done again." };
+		}
+		const done = { ...thread, status: "done", leafId: leaf.id, conclusion } as const;
+		const threads = run.threads.slice();
+		threads[index] = done;
+		await saveRun(path, { ...run, threads });
+		run.threads[index] = done;
+		const next = run.threads.findIndex(item => item.status === "pending");
+		if (next !== -1) return { kind: "next", index: next };
+		return { kind: run.threads.every(item => item.status === "done") ? "review" : "unfinished" };
 	}
 
 	async function sendConclusions(run: Run) {
@@ -670,39 +801,11 @@ async function runCommand(ctx: ExtensionCommandContext, send: SendPrompt, path: 
 	const index = await rememberThread(path, run, branch);
 
 	if (action === "done") {
-		const thread = run.threads[index];
-		const tip = branch.findLast(entry => entry.type !== "model_usage");
-		if (!thread || thread.status === "pending" || !tip) {
-			ctx.ui.notify("Select an annotation thread before concluding it", "info");
-			return;
-		}
-		if (!ctx.runEphemeralTurn) throw new Error("This host cannot draft annotation thread conclusions");
-		const { replyText } = await ctx.runEphemeralTurn({
-			promptText: [
-				"In a few lines, state what this annotation thread decided and what must be done. Base the conclusion only on this thread log, not the surrounding conversation. Keep any unresolved points explicit. Do not start the work.",
-				`Quote: ${thread.quote ?? wholeReply}\nNote: ${thread.note}`,
-				"Thread log:",
-				...thread.log.map(turn => {
-					const answer = `Agent (${turn.status}): ${turn.answer}`;
-					return turn.kind === "reply" ? `You: ${turn.question}\n${answer}` : answer;
-				}),
-			].join("\n\n"),
-		});
-		if (!inMainView()) return;
-		const conclusion = await ctx.ui.editor(`Conclusion for thread ${index + 1}`, replyText);
-		if (!conclusion?.trim() || !inMainView()) return;
-		const current = ctx.sessionManager.getBranch();
-		const leaf = current.at(-1);
-		if (!leaf || current.findLast(entry => entry.type !== "model_usage")?.id !== tip.id) {
-			ctx.ui.notify("The thread changed while its conclusion was open. Run /annotate-threads done again.", "warning");
-			return;
-		}
-		run.threads[index] = { ...thread, status: "done", leafId: leaf.id, conclusion };
-		await saveRun(path, run);
-		const next = run.threads.findIndex(item => item.status === "pending");
-		if (next !== -1) await selectThread(run, next);
-		else if (run.threads.every(item => item.status === "done")) await sendConclusions(run);
-		else ctx.ui.notify("Use /annotate-threads to select an unfinished thread", "info");
+		const result = await concludeThread(run, index, draft => ctx.ui.editor(`Conclusion for thread ${index + 1}`, draft));
+		if (result.kind === "next") await selectThread(run, result.index);
+		else if (result.kind === "review") await sendConclusions(run);
+		else if (result.kind === "unfinished") ctx.ui.notify("Use /annotate-threads to select an unfinished thread", "info");
+		else if (result.kind === "warning") ctx.ui.notify(result.message, index === -1 ? "info" : "warning");
 		return;
 	}
 

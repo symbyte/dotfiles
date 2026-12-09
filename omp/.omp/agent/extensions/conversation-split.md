@@ -52,7 +52,8 @@ Use Alt+Shift+A or `/annotate-threads` to add notes to the latest assistant repl
 | Control | Action |
 | --- | --- |
 | Alt+Shift+A or `/annotate-threads` during a run | Start or resume a thread, or abandon the run without removing its branches. |
-| `/annotate-threads done` on a thread | Draft a conclusion from the thread log. Edit and save the draft to start the next pending thread. Cancel the editor to leave the thread unchanged. |
+| `d` in an open thread view | Draft a conclusion in the view when no turn runs. |
+| `/annotate-threads done` from the main view | Draft a conclusion for the current thread branch. Edit and save it in the main editor, or press Escape to cancel. |
 | **Send conclusions** | Review and send all conclusions as one message from the original reply. This choice is available after every thread is done. |
 
 The thread view shows the quote, note, and recorded exchanges. Each recorded exchange shows only the final answer, not tool activity or intermediate text. A done thread also shows its saved conclusion. Older runs start with an empty log; the extension does not copy prior messages from the branch.
@@ -65,7 +66,9 @@ Use Up, Down, PageUp, PageDown, Home or End to scroll. The view follows the newe
 
 Select a pending thread to send its first message and see the answer in the thread view. If the thread has no reply yet and you leave its branch, use `/tree` to restore it.
 
-The side turn sends the current conversation context to the model provider. The prompt asks the model to use only the quote, note, and thread log. The editor opens when the draft is ready.
+Press `d` outside the reply field. The view shows `Drafting conclusion…` until the draft is ready. Edit the draft in the view. Press Shift+Enter for a new line, Enter to save a non-empty conclusion, or Escape to cancel. If the draft fails, the error appears in the view and the thread stays open.
+
+The side turn sends the current conversation context to the model provider. The prompt asks the model to use only the quote, note, and thread log. After you save, the next pending thread starts in the same view.
 
 After the last thread, the extension opens the combined conclusion for review. Cancel it to send later from the menu. An active run remains available when you resume the session. Use these commands from the main view.
 
