@@ -55,6 +55,10 @@ Use Alt+Shift+A or `/annotate-threads` to open the standard annotation overlay o
 | `/annotate-threads done` on a thread | Ask the model to draft a conclusion in a side turn. Edit and save the draft to start the next pending thread. Cancel the editor to leave the thread open. |
 | **Send conclusions** | Review and send all conclusions as one message from the original reply. This choice is available after every thread is done. |
 
+Select an open or done thread to read its history over the transcript. The view shows its quote, note, messages and short tool call summaries. A done thread also shows its saved conclusion. The view starts at the newest message. Use Up, Down, PageUp, PageDown, Home or End to scroll. Press Escape or Enter to return to the composer on that thread's branch.
+
+Select a pending thread to send its first message and see the reply in the transcript. If you leave a thread before its first reply, use `/tree` to restore its prompt from another branch.
+
 The side turn sends the thread context to the model provider. Nothing appears while the model drafts the conclusion. The editor opens when the draft is ready.
 
 After the last thread, the extension opens the combined conclusion for review. Cancel it to send later from the menu. An active run remains available when you resume the session. Use these commands from the main view.

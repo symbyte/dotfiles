@@ -2,15 +2,22 @@ import assert from "node:assert/strict";
 import { access, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { ExtensionAPI, ExtensionCommandContext } from "@oh-my-pi/pi-coding-agent";
+import { KeybindingsManager, type ExtensionAPI, type ExtensionCommandContext } from "@oh-my-pi/pi-coding-agent";
 import type { AgentViewChangedEvent, AnnotationTextResult } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/types";
+import { currentTheme } from "@oh-my-pi/pi-tui/theme/runtime";
 import register from "../index";
 
 type Context = ExtensionCommandContext;
 type Command = Parameters<ExtensionAPI["registerCommand"]>[1];
 type Shortcut = Parameters<ExtensionAPI["registerShortcut"]>[1];
-type Message = { role: "user" | "assistant" | "toolResult"; content: { type: "text"; text: string }[] };
-type EntryData = { type: "message"; message: Message } | { type: "model_usage" | "custom_message" | "compaction" | "branch_summary" };
+type TextBlock = { type: "text"; text: string };
+type ToolCall = { type: "toolCall"; id: string; name: string; arguments: { i: string; path: string } };
+type Message = { role: "user" | "assistant" | "toolResult"; content: (TextBlock | ToolCall)[] };
+type EntryData =
+	| { type: "message"; message: Message }
+	| { type: "custom_message"; display: boolean; content: string }
+	| { type: "custom"; data: string }
+	| { type: "model_usage" | "compaction" | "branch_summary" };
 type Event = AgentViewChangedEvent
 	| { type: "session_tree"; oldLeafId: string | null; newLeafId: string | null }
 	| { type: "message_end"; message: { role: "user" } };
@@ -33,7 +40,8 @@ const notes: AnnotationTextResult["annotations"] = [
 ];
 
 function text(entry: Entry | undefined) {
-	return entry?.type === "message" ? entry.message.content[0]?.text ?? "" : "";
+	const block = entry?.type === "message" ? entry.message.content[0] : undefined;
+	return block?.type === "text" ? block.text : "";
 }
 
 function session(anchorKind?: "tool call") {
@@ -84,10 +92,13 @@ function harness(artifacts: string, tree = session(), scenario: Scenario = {}) {
 	const drafts: string[] = [];
 	const sent: string[] = [];
 	const menus: string[][] = [];
+	const moves: string[] = [];
+	const views: { leafId: string | null; screen: string; overlay: boolean | undefined }[] = [];
 	const handlers = new Map<Event["type"], EventHandler>();
 	const emit = async (event: Event) => { await handlers.get(event.type)?.(event, ctx as Context); };
 	async function navigate(id: string, options?: { summarize?: boolean }) {
 		if (scenario.cancelNavigation) return { cancelled: true };
+		moves.push(id);
 		const oldLeafId = tree.getLeafId();
 		tree.navigate(id);
 		if (options?.summarize) tree.appendEntry({ type: "branch_summary" });
@@ -101,7 +112,7 @@ function harness(artifacts: string, tree = session(), scenario: Scenario = {}) {
 		sendUserMessage: async prompt => {
 			assert.ok(!Array.isArray(prompt), "annotation prompts are sent as text");
 			if (scenario.promptMetadata) {
-				tree.appendEntry({ type: "custom_message" });
+				tree.appendEntry({ type: "custom_message", display: false, content: "Pre-prompt notice" });
 				tree.appendEntry({ type: "compaction" });
 			}
 			const emitted = emit({ type: "message_end", message: { role: "user" } });
@@ -115,6 +126,8 @@ function harness(artifacts: string, tree = session(), scenario: Scenario = {}) {
 	} satisfies Pick<ExtensionAPI, "registerCommand" | "registerShortcut" | "sendUserMessage"> & { on(event: Event["type"], handler: EventHandler): void };
 	register(api as ExtensionAPI);
 	const ctx = {
+		mode: "tui",
+		hasUI: true,
 		agent: { kind: "main", id: "main", name: "main", depth: 0 },
 		sessionManager: { getArtifactsDir: () => artifacts, getLeafId: tree.getLeafId, getEntry: tree.getEntry, getBranch: tree.getBranch, flush: async () => {} },
 		waitForIdle: async () => {},
@@ -131,6 +144,15 @@ function harness(artifacts: string, tree = session(), scenario: Scenario = {}) {
 		},
 		ui: {
 			notify: (...notice: Parameters<Context["ui"]["notify"]>) => notices.push(notice),
+			custom: async (
+				factory: (...args: Parameters<Parameters<Context["ui"]["custom"]>[0]>) => { render(width: number): string[] },
+				options?: Parameters<Context["ui"]["custom"]>[1],
+			) => {
+				const ui = { size: () => ({ columns: 100, rows: 80 }), requestRender() {}, suspend: async <T>(run: () => T) => run() };
+				const view = factory(ui, currentTheme(), new KeybindingsManager(), () => {});
+				const screen = view.render(100).map(row => Bun.stripANSI(row).trimEnd()).join("\n");
+				views.push({ leafId: tree.getLeafId(), screen, overlay: options?.overlay });
+			},
 			select: async (_title: string, choices: string[]) => {
 				menus.push(choices);
 				return scenario.select?.(choices);
@@ -157,7 +179,7 @@ function harness(artifacts: string, tree = session(), scenario: Scenario = {}) {
 			await emit({ type: "agent_view_changed", agentId: "child", previousAgentId: undefined, sessionId: "child" });
 		},
 		navigate,
-		sent, drafts, menus, notices,
+		sent, drafts, menus, notices, moves, views,
 	};
 }
 
@@ -244,21 +266,70 @@ export default async function verifyAnnotateThreads(): Promise<void> {
 		assert.match(text(second), /Annotation thread 2 of 2.+\n> \(the whole reply\)\nNote: Explain how the plan rolls back\./);
 		assert.doesNotMatch(text(second), /invalidation/);
 
+		tree.append("user", "Can you **restore** the previous version?");
+		tree.appendEntry({
+			type: "message",
+			message: { role: "assistant", content: [
+				{ type: "text", text: "I will check the rollback steps." },
+				{ type: "toolCall", id: "verify-read", name: "read", arguments: { i: "Reading rollback steps", path: "runbook.md" } },
+				{ type: "text", text: "The steps include a **restore** command." },
+			] },
+		});
+		tree.append("toolResult", "Tool output that should not be shown");
+		tree.appendEntry({ type: "custom_message", display: false, content: "Hidden custom message" });
+		tree.appendEntry({ type: "custom", data: "Hidden state data" });
+		tree.appendEntry({ type: "custom_message", display: true, content: "Visible thread notice" });
 		const secondLeaf = tree.append("assistant", "Thread two follow-up");
-		await harness(artifacts, tree, { select: choices => choices[0] }).command();
+		const switchToDone = harness(artifacts, tree, { select: choices => choices[0] });
+		await switchToDone.command();
 		assert.deepEqual(tree.getBranch().filter(entry => entry.type !== "model_usage"), beforeCancel, "a done thread resumes without resending its prompt");
-		await harness(artifacts, tree, { select: choices => choices[1] }).command();
+		const switchToOpen = harness(artifacts, tree, { select: choices => choices[1] });
+		await switchToOpen.command();
 		assert.equal(tree.getBranch().at(-1)?.id, secondLeaf.id, "switching back keeps follow-up messages");
 
-		await check("selecting the current thread gives next steps without moving the tree", async () => {
+		await check("selecting the current thread shows only its discussion in branch order", async () => {
 			const current = harness(artifacts, tree, { select: choices => choices[1] });
 			const branch = tree.getBranch();
 			await current.pressShortcut("alt+shift+a");
 			assert.deepEqual(tree.getBranch(), branch, "selecting the current thread keeps its follow-up messages");
-			assert.deepEqual(current.notices, [[
-				"You are in thread 2 of 2. Reply here to continue, or run /annotate-threads done to conclude it.",
-				"info",
-			]]);
+			assert.deepEqual(current.moves, []);
+			assert.deepEqual(current.notices, []);
+			assert.equal(current.views.length, 1, "selecting the current thread opens its history");
+			const view = current.views[0]!;
+			assert.equal(view.leafId, secondLeaf.id);
+			assert.equal(view.overlay, true);
+			assert.match(view.screen, /^Thread 2 of 2 · open\nQuote: \(the whole reply\)\nNote: Explain how the plan rolls back\.\n/);
+			let after = 0;
+			for (const line of [
+				"Annotation thread 2 of 2", "Answer to: Annotation thread 2 of 2",
+				"Can you restore the previous version?", "I will check the rollback steps.",
+				"read · Reading rollback steps", "The steps include a restore command.",
+				"Visible thread notice", "Thread two follow-up",
+			]) {
+				const next = view.screen.indexOf(line, after);
+				assert.ok(next >= after, `Expected to see "${line}" in order:\n${view.screen}`);
+				after = next + line.length;
+			}
+			assert.doesNotMatch(view.screen, /Tool output that should not be shown|Hidden custom message|Hidden state data|What is the plan\?|Who owns invalidation\?/);
+			assert.match(view.screen, /Reply below to continue, or run \/annotate-threads done to conclude it\./);
+		});
+
+		await check("selecting another started thread navigates before showing its history", async () => {
+			assert.deepEqual(switchToOpen.moves, [secondLeaf.id]);
+			assert.equal(switchToOpen.views.length, 1, "switching to an open thread opens its history");
+			assert.equal(switchToOpen.views[0]!.leafId, secondLeaf.id);
+			assert.match(switchToOpen.views[0]!.screen, /Thread two follow-up/);
+			assert.doesNotMatch(switchToOpen.views[0]!.screen, /Who owns invalidation\?|The cache owner handles invalidation\./);
+		});
+
+		await check("a done thread shows its saved conclusion after the discussion", async () => {
+			assert.equal(switchToDone.views.length, 1, "switching to a done thread opens its history");
+			assert.equal(switchToDone.views[0]!.leafId, switchToDone.moves[0]);
+			const screen = switchToDone.views[0]!.screen;
+			assert.match(screen, /^Thread 1 of 2 · done\nQuote: Use a shared cache\nNote: Who owns invalidation\?\n/);
+			assert.match(screen, /Answer to: Annotation thread 1 of 2[\s\S]*The cache owner handles invalidation\./);
+			assert.match(screen, /This thread is done\. Reply below to reopen the discussion, or pick another thread\./);
+			assert.doesNotMatch(screen, /Thread two follow-up|Can you restore the previous version\?/);
 		});
 
 		await check("the menu marks only the current branch's thread", async () => {
@@ -361,7 +432,10 @@ export default async function verifyAnnotateThreads(): Promise<void> {
 			const tree = session();
 			await harness(dir, tree, { open: async () => feedback() }).command();
 			const firstLeaf = tree.getLeafId()!;
-			await harness(dir, tree, { select: choices => choices[1] }).command();
+			const pending = harness(dir, tree, { select: choices => choices[1] });
+			await pending.command();
+			assert.match(pending.sent[0] ?? "", /^Annotation thread 2 of 2/);
+			assert.deepEqual(pending.views, [], "selecting a pending thread sends its prompt without a history view");
 			const secondLeaf = tree.getLeafId()!;
 			const manual = harness(dir, tree);
 			await manual.navigate(firstLeaf);
@@ -370,6 +444,27 @@ export default async function verifyAnnotateThreads(): Promise<void> {
 			await manual.navigate(secondLeaf);
 			await harness(dir, tree, { select: choices => choices[0] }).command();
 			assert.equal(tree.getLeafId(), latest.id, "the menu must not rewind to the older reply");
+		});
+
+		await check("a thread with no reply can be read on its branch but cannot be reopened from elsewhere", async () => {
+			const dir = join(root, "user-leaf");
+			const tree = session();
+			tree.navigate(tree.anchor.id);
+			const first = tree.append("user", "Question before an interruption");
+			await mkdir(dir);
+			await writeFile(join(dir, "annotate-threads.json"), JSON.stringify({
+				anchorId: tree.anchor.id,
+				threads: [{ ...notes[0], status: "open", firstId: first.id, leafId: first.id }],
+			}));
+			const current = harness(dir, tree, { select: choices => choices[0] });
+			await current.command();
+			assert.match(current.views[0]?.screen ?? "", /Question before an interruption/);
+			await current.navigate(tree.anchor.id);
+			const elsewhere = harness(dir, tree, { select: choices => choices[0] });
+			await elsewhere.command();
+			assert.equal(tree.getLeafId(), tree.anchor.id);
+			assert.deepEqual(elsewhere.views, []);
+			assert.match(elsewhere.notices[0]?.[0] ?? "", /Thread 1 has no reply yet.*\/tree.*restore its prompt/);
 		});
 
 		for (const [name, state] of [

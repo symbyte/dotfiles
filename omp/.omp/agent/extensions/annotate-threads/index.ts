@@ -1,10 +1,13 @@
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { setImmediate } from "node:timers/promises";
+import type { ToolCall } from "@oh-my-pi/pi-ai";
 import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import type { SessionEntry } from "@oh-my-pi/pi-coding-agent/session/session-entries";
 import { type } from "@oh-my-pi/omptype";
-import { truncate } from "@oh-my-pi/pi-tui/text/width";
+import { decodeKey } from "@oh-my-pi/pi-tui/driver/input/keys";
+import { renderMarkdownFrame } from "@oh-my-pi/pi-tui/text/markdown/render";
+import { replaceTabs, truncate, wrap } from "@oh-my-pi/pi-tui/text/width";
 import { sanitizeText } from "@oh-my-pi/pi-utils";
 
 const annotationFields = { note: "string", "quote?": "string", "line?": "number.integer >= 1" } as const;
@@ -15,16 +18,123 @@ const threadSchema = type({ ...annotationFields, status: "'pending'" })
 const runSchema = type({ anchorId: "string", threads: threadSchema.array() });
 type Run = typeof runSchema.infer;
 type Thread = typeof threadSchema.infer;
+type StartedThread = Exclude<Thread, { status: "pending" }>;
 type RunFile = { kind: "absent" } | { kind: "invalid" } | { kind: "present"; run: Run };
 type RecordPrompt = (ctx: ExtensionContext) => Promise<void>;
 type SendPrompt = (text: string, record: RecordPrompt) => Promise<void>;
 type MessageEntry = Extract<SessionEntry, { type: "message" }>;
 type UserMessageEntry = MessageEntry & { message: Extract<MessageEntry["message"], { role: "user" }> };
+type HistoryLayout = { width: number; height: number; header: string[]; body: string[]; footer: string[]; pageSize: number };
 
 const stateFile = "annotate-threads.json";
 const wholeReply = "(the whole reply)";
 const sendConclusionsLabel = "Send conclusions";
 const abandonLabel = "Abandon threads";
+const stringSchema = type("string");
+
+function toolLine(call: ToolCall, width: number) {
+	const oneLine = (value: string) => sanitizeText(value).replace(/\s+/g, " ").trim();
+	const { i, intent } = call.arguments;
+	let summary = stringSchema.allows(i) ? oneLine(i) : "";
+	if (!summary && stringSchema.allows(intent)) summary = oneLine(intent);
+	if (!summary) {
+		const keys = Object.keys(call.arguments);
+		const key = keys.find(key => stringSchema.allows(call.arguments[key]) && call.arguments[key].trim());
+		summary = key ? oneLine(`${key}: ${call.arguments[key]}`) : oneLine(keys.slice(0, 3).join(", "));
+	}
+	const name = oneLine(call.name);
+	return truncate(summary ? `${name} · ${summary}` : name, Math.min(width, 100));
+}
+
+async function showThreadHistory(ctx: ExtensionContext, thread: StartedThread, index: number, total: number, branch: readonly SessionEntry[]) {
+	if (ctx.mode !== "tui") return;
+	const first = branch.findIndex(entry => entry.id === thread.firstId);
+	if (first === -1) {
+		ctx.ui.notify("Cannot show history because the selected thread is not on the current branch.", "warning");
+		return;
+	}
+	const instructions = thread.status === "done"
+		? "This thread is done. Reply below to reopen the discussion, or pick another thread."
+		: "Reply below to continue, or run /annotate-threads done to conclude it.";
+	await ctx.ui.custom<void>((ui, theme, _keybindings, done) => {
+		const clean = (text: string) => replaceTabs(sanitizeText(text));
+		function layout(width: number, height: number): HistoryLayout {
+			const header = [theme.style("strong", theme.fg("accent", truncate(`Thread ${index + 1} of ${total} · ${thread.status}`, width)))];
+			const annotation = wrap(clean(`Quote: ${thread.quote ?? wholeReply}\nNote: ${thread.note}`), width);
+			const footer = wrap(instructions, width).slice(0, Math.max(0, height - 2));
+			const pinAnnotation = annotation.length * 2 <= height - footer.length - 2;
+			const body: string[] = pinAnnotation ? [] : annotation;
+			if (pinAnnotation) header.push(...annotation, "");
+			else body.push("");
+			const markdown = (text: string) => renderMarkdownFrame(clean(text), width, { theme, hyperlinks: false }).rows;
+			for (let at = first; at < branch.length; at++) {
+				const entry = branch[at]!;
+				const message = entry.type === "message" ? entry.message : undefined;
+				const content = entry.type === "custom_message" && entry.display ? entry.content
+					: message?.role === "user" || message?.role === "assistant" ? message.content
+					: undefined;
+				if (!content) continue;
+				const label = entry.type === "custom_message" ? "Notice" : message?.role === "user" ? "User" : "Assistant";
+				const start = body.length;
+				const append = (rows: readonly string[]) => {
+					if (!rows.length) return;
+					if (body.length === start) body.push(theme.style("strong", label));
+					for (const row of rows) body.push(row);
+				};
+				if (Array.isArray(content)) {
+					for (const block of content) {
+						if (block.type === "text") append(markdown(block.text));
+						else if (block.type === "toolCall") append([theme.fg("muted", toolLine(block, width))]);
+					}
+				} else {
+					append(markdown(content));
+				}
+				if (body.length > start) body.push("");
+			}
+			if (thread.status === "done") {
+				body.push(theme.style("strong", "Conclusion"));
+				for (const row of markdown(thread.conclusion)) body.push(row);
+			} else if (body.at(-1) === "") {
+				body.pop();
+			}
+			if (height - header.length - footer.length >= 4) {
+				footer.unshift("");
+				footer.push(theme.fg("dim", truncate("↑/↓  PageUp/PageDown  Home/End · Esc/Enter to close", width)));
+			}
+			return { width, height, header, body, footer, pageSize: Math.max(0, height - header.length - footer.length) };
+		}
+
+		let cached: HistoryLayout | undefined;
+		let fromEnd = 0;
+		return {
+			render(width: number) {
+				if (width <= 0) return [];
+				const height = ui.size().rows;
+				if (cached?.width !== width || cached.height !== height) cached = layout(width, height);
+				const { header, body, footer, pageSize } = cached;
+				const maxScroll = Math.max(0, body.length - pageSize);
+				fromEnd = Math.min(fromEnd, maxScroll);
+				const start = maxScroll - fromEnd;
+				const rows = [...header];
+				for (let at = 0; at < pageSize; at++) rows.push(body[start + at] ?? "");
+				rows.push(...footer);
+				return rows;
+			},
+			handleInput(data: string) {
+				switch (decodeKey(data, { backspaceIsCtrl: false })?.id) {
+					case "escape":
+					case "enter": done(); break;
+					case "up": fromEnd++; break;
+					case "down": fromEnd = Math.max(0, fromEnd - 1); break;
+					case "pageUp": fromEnd += cached?.pageSize ?? 1; break;
+					case "pageDown": fromEnd = Math.max(0, fromEnd - (cached?.pageSize ?? 1)); break;
+					case "home": fromEnd = Infinity; break;
+					case "end": fromEnd = 0; break;
+				}
+			},
+		};
+	}, { overlay: true, fullscreen: true });
+}
 
 async function loadRun(path: string): Promise<RunFile> {
 	let json: string;
@@ -226,19 +336,24 @@ async function runCommand(ctx: ExtensionCommandContext, send: SendPrompt, path: 
 	async function selectThread(run: Run, index: number) {
 		await ctx.waitForIdle();
 		if (!inMainView()) return;
-		const previous = await rememberThread(path, run, ctx.sessionManager.getBranch());
-		if (previous === index) {
-			ctx.ui.notify(`You are in thread ${index + 1} of ${run.threads.length}. Reply here to continue, or run /annotate-threads done to conclude it.`, "info");
-			return;
-		}
+		let branch = ctx.sessionManager.getBranch();
+		const previous = await rememberThread(path, run, branch);
 		const thread = run.threads[index]!;
 		if (thread.status !== "pending") {
-			const target = ctx.sessionManager.getEntry(thread.leafId);
-			if (!target || (target.type === "message" && target.message.role === "user")) {
-				ctx.ui.notify("Cannot resume this thread with /annotate-threads. Its saved branch has no selectable reply at the end.", "warning");
-				return;
+			if (previous !== index) {
+				const target = ctx.sessionManager.getEntry(thread.leafId);
+				if (!target) {
+					ctx.ui.notify("Cannot resume this thread with /annotate-threads. Its saved branch has no selectable reply at the end.", "warning");
+					return;
+				}
+				if (isUserMessageEntry(target)) {
+					ctx.ui.notify(`Thread ${index + 1} has no reply yet, so it cannot be reopened from the menu. Use /tree to restore its prompt, or abandon the run.`, "warning");
+					return;
+				}
+				if (!await navigate(thread.leafId)) return;
+				branch = ctx.sessionManager.getBranch();
 			}
-			await navigate(thread.leafId);
+			await showThreadHistory(ctx, thread, index, run.threads.length, branch);
 			return;
 		}
 		try {
