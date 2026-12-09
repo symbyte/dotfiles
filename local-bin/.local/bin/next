@@ -13,6 +13,7 @@ declare -A not_ours=(
     [ENG-5897]='we were told not to work it (2026-12-03)'
     [ENG-5345]='skipped until Geoffrey says whether to cancel it now that Stetson has signed (2026-12-04)'
 )
+turn_on_title='^turn on[:[:space:]]'
 
 fail() {
     printf 'next: %s\n' "$*" >&2
@@ -36,7 +37,8 @@ Other completed, canceled or duplicate blockers are resolved.
 
 Workable means an ENG ticket in Ready for Assignment, unassigned or yours, or yours
 in Assigned, In Progress or In Review, with no Zellij session or Herdr workspace yet.
-Skipped tickets are listed with the reason. Tickets in the not_ours list are always skipped.
+Skipped tickets are listed with the reason. Tickets in the not_ours list and
+turn-on tickets (titles that start with "Turn on") are always skipped.
 
 The ticket is claimed when it is in Ready for Assignment (assigned to you and moved
 to Assigned), then opened with \`dev --kickoff\`: its ENG worktree (WT/eng-1234-...)
@@ -202,6 +204,10 @@ resolve() {
     [[ -z "${dead[$id]:-}" && " $path " != *" $id "* ]] || return 1
     if [[ -v "not_ours[$id]" ]]; then
         skip "$id" "not ours: ${not_ours[$id]}"
+        return 1
+    fi
+    if [[ "${title[$id]}" =~ $turn_on_title ]]; then
+        skip "$id" "turn-on ticket"
         return 1
     fi
     [[ -v "blockers[$id]" ]] || load_blockers "$id"
