@@ -5,6 +5,8 @@ repo="$HOME/projects/codenta/codenta-web"
 workspace=codenta-ai
 # The personal Linear view "Pick up next" (linear.app/codenta-ai/view/pick-up-next-17b210ea91a3).
 view=17b210ea91a3
+dev_qa_state='Deployed to Dev [Eng QA]'
+verified_in_dev_state='Verified in Dev'
 # Tickets we are not working on, whatever their priority, and why. next
 # skips them, and they never count as a way to unblock another ticket.
 declare -A not_ours=(
@@ -22,19 +24,22 @@ case "${1:-}" in
     '') ;;
     -n|--dry-run) dry_run=true ;;
     -h|--help)
-        cat <<'USAGE'
+        cat <<USAGE
 Usage: next [--dry-run]
 
 Start the first workable ticket of the Linear view "Pick up next", in priority order,
 oldest first within a priority.
 An Urgent or High ticket that is blocked puts its open blockers, of any priority, in
-its place: the first workable one is taken, following blockers of blockers. Workable
-means an ENG ticket in Ready for Assignment, unassigned or yours, or yours in Assigned,
-In Progress or In Review, with no Zellij session or Herdr workspace yet. Skipped
-tickets are listed with the reason. Tickets in the not_ours list are always skipped.
+its place: the first workable one is taken, following blockers of blockers. Blockers
+in "$dev_qa_state" or "$verified_in_dev_state" count as open.
+Other completed, canceled or duplicate blockers are resolved.
+
+Workable means an ENG ticket in Ready for Assignment, unassigned or yours, or yours
+in Assigned, In Progress or In Review, with no Zellij session or Herdr workspace yet.
+Skipped tickets are listed with the reason. Tickets in the not_ours list are always skipped.
 
 The ticket is claimed when it is in Ready for Assignment (assigned to you and moved
-to Assigned), then opened with `dev --kickoff`: its ENG worktree (WT/eng-1234-...)
+to Assigned), then opened with \`dev --kickoff\`: its ENG worktree (WT/eng-1234-...)
 when one exists, else its existing eng-1234... branch, else a new
 eng-1234-<title> branch from origin/main. The Zellij session's OMP pane runs the
 kickoff skill, which continues as one-shot or brief.
@@ -63,6 +68,9 @@ owner='.assignee | if . == null then "-" elif .isMe then "@me" else .name end'
 # Linear uses 1 for Urgent through 4 for Low, and 0 for No priority (sorted last).
 # Its UTC creation timestamps sort oldest first within each priority.
 order='sort_by((if .priority == 0 then 5 else .priority end), .createdAt)'
+open_blockers="[.[] | select(.type == \"blocks\") | .issue
+    | select((.state.type | IN(\"completed\", \"canceled\", \"duplicate\") | not)
+        or (.state.name | IN(\"$dev_qa_state\", \"$verified_in_dev_state\")))]"
 # Read collapses empty tab fields, so the owner is never empty and the slug, which can
 # be, comes last. Slugs as codenta-worktrees names its worktrees.
 row="[.identifier, .priority, .priorityLabel, .state.name, .state.type, ($owner), .team.key, .title,
@@ -84,22 +92,24 @@ remember() {
     done
 }
 
-# Linear's own blocked filter marks which tickets need their blockers looked up.
 response="$(linear_cli api --variable "id=$view" "query(\$id: String!) { customView(id: \$id) {
-    issues(first: 250) { nodes { $fields } }
-    unblocked: issues(first: 250, filter: { hasBlockedByRelations: { eq: false } }) { nodes { identifier } } } }")"
+    issues(first: 250) { nodes { $fields } } } }")"
 remember < <(jq -r ".data.customView.issues.nodes | $order[] | $row" <<<"$response")
 queue=("${remembered[@]}")
-for id in $(jq -r '.data.customView.unblocked.nodes[].identifier' <<<"$response"); do blockers[$id]=''; done
 
 load_blockers() {
-    local id="$1" relations
+    local id="$1" relations rows
     relations="$(linear_cli api --variable "id=$id" "query(\$id: String!) { issue(id: \$id) {
-        inverseRelations(first: 250) { nodes { type issue { $fields } } } } }")"
-    remember < <(jq -r "[.data.issue.inverseRelations.nodes[] | select(.type == \"blocks\"
-        and (.issue.state.type | IN(\"completed\", \"canceled\", \"duplicate\") | not)) | .issue] | $order[] | $row" \
-        <<<"$relations")
-    blockers[$id]="${remembered[*]}"
+        inverseRelations(first: 250) { nodes { type issue { $fields } } } } }")" \
+        || fail "could not load blockers for $id"
+    rows="$(jq -er ".data.issue.inverseRelations.nodes | arrays | $open_blockers
+        | $order | map($row) | join(\"\n\")" <<<"$relations")" || fail "could not load blockers for $id"
+    if [[ -n "$rows" ]]; then
+        remember <<<"$rows"
+        blockers[$id]="${remembered[*]}"
+    else
+        blockers[$id]=''
+    fi
 }
 
 declare -A sessions=()
@@ -155,9 +165,6 @@ skip() {
     printf 'SKIP  %s  %s (%s)\n' "$1" "${title[$1]}" "$2"
 }
 
-# Finds the ticket to work first so that $1 can move: $1 itself when nothing open blocks
-# it, else the first ticket its blockers resolve to, in priority order. Sets pick, and
-# route to the tickets it unblocks, nearest first.
 resolve() {
     local id="$1" path="$2" blocker
     [[ -z "${dead[$id]:-}" && " $path " != *" $id "* ]] || return 1
@@ -176,6 +183,10 @@ resolve() {
         skip "$id" "$why"
         return 1
     fi
+    if [[ -z "$path" && "${priority[$id]}" != [12] ]]; then
+        skip "$id" "blocked; only Urgent and High tickets put their blockers first"
+        return 1
+    fi
     for blocker in ${blockers[$id]}; do
         resolve "$blocker" "$id $path" && return 0
     done
@@ -187,11 +198,7 @@ i=0
 while ((i < ${#queue[@]})); do
     id="${queue[i]}"
     pick=''
-    if [[ ! -v "not_ours[$id]" && ! -v "blockers[$id]" && "${priority[$id]}" != [12] ]]; then
-        skip "$id" "blocked; only Urgent and High tickets put their blockers first"
-    else
-        resolve "$id" '' || true
-    fi
+    resolve "$id" '' || true
     if [[ -z "$pick" ]]; then
         i=$((i + 1))
         continue
