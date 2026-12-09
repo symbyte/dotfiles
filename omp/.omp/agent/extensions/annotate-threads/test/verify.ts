@@ -12,7 +12,7 @@ type Command = Parameters<ExtensionAPI["registerCommand"]>[1];
 type Shortcut = Parameters<ExtensionAPI["registerShortcut"]>[1];
 type TextBlock = { type: "text"; text: string };
 type ToolCall = { type: "toolCall"; id: string; name: string; arguments: { i: string; path: string } };
-type Message = { role: "user" | "assistant" | "toolResult"; content: (TextBlock | ToolCall)[] };
+type Message = { role: "user" | "assistant" | "toolResult"; content: (TextBlock | ToolCall)[]; stopReason?: "stop" | "toolUse" | "aborted" | "error" };
 type EntryData =
 	| { type: "message"; message: Message }
 	| { type: "custom_message"; display: boolean; content: string }
@@ -20,7 +20,7 @@ type EntryData =
 	| { type: "model_usage" | "compaction" | "branch_summary" };
 type Event = AgentViewChangedEvent
 	| { type: "session_tree"; oldLeafId: string | null; newLeafId: string | null }
-	| { type: "message_end"; message: { role: "user" } };
+	| { type: "message_end"; message: Message };
 type EventHandler = (event: Event, ctx: Context) => void | Promise<void>;
 type Entry = EntryData & { id: string; parentId: string | null };
 type Scenario = {
@@ -32,6 +32,10 @@ type Scenario = {
 	recordUsage?: boolean;
 	promptMetadata?: boolean;
 	beforeReply?: () => Promise<void>;
+	reply?: (title: string) => string | undefined;
+	viewKey?: (index: number) => string;
+	respond?: (prompt: string) => Message[];
+	afterReply?: () => void;
 };
 
 const notes: AnnotationTextResult["annotations"] = [
@@ -47,8 +51,8 @@ function text(entry: Entry | undefined) {
 function session(anchorKind?: "tool call") {
 	const entries = new Map<string, Entry>();
 	let leaf: string | null = null;
-	function appendEntry(data: EntryData) {
-		const entry: Entry = { ...data, id: `entry-${entries.size + 1}`, parentId: leaf };
+	function appendEntry<T extends EntryData>(data: T) {
+		const entry = { ...data, id: `entry-${entries.size + 1}`, parentId: leaf };
 		entries.set(entry.id, entry);
 		leaf = entry.id;
 		return entry;
@@ -91,6 +95,8 @@ function harness(artifacts: string, tree = session(), scenario: Scenario = {}) {
 	const notices: Parameters<Context["ui"]["notify"]>[] = [];
 	const drafts: string[] = [];
 	const sent: string[] = [];
+	const replyTitles: string[] = [];
+	const sidePrompts: string[] = [];
 	const menus: string[][] = [];
 	const moves: string[] = [];
 	const views: { leafId: string | null; screen: string; overlay: boolean | undefined }[] = [];
@@ -115,12 +121,18 @@ function harness(artifacts: string, tree = session(), scenario: Scenario = {}) {
 				tree.appendEntry({ type: "custom_message", display: false, content: "Pre-prompt notice" });
 				tree.appendEntry({ type: "compaction" });
 			}
-			const emitted = emit({ type: "message_end", message: { role: "user" } });
-			tree.append("user", prompt);
+			const user: Message = { role: "user", content: [{ type: "text", text: prompt }] };
+			const admitted = emit({ type: "message_end", message: user });
+			tree.appendEntry({ type: "message", message: user });
 			sent.push(prompt);
-			await emitted;
+			await admitted;
 			await scenario.beforeReply?.();
-			tree.append("assistant", `Answer to: ${prompt.split("\n")[0]}`);
+			const answers = scenario.respond?.(prompt) ?? [{ role: "assistant", content: [{ type: "text", text: `Answer to: ${prompt.split("\n")[0]}` }] }];
+			for (const message of answers) {
+				tree.appendEntry({ type: "message", message });
+				await emit({ type: "message_end", message });
+			}
+			scenario.afterReply?.();
 		},
 		on: (event: Event["type"], handler: EventHandler) => { handlers.set(event, handler); },
 	} satisfies Pick<ExtensionAPI, "registerCommand" | "registerShortcut" | "sendUserMessage"> & { on(event: Event["type"], handler: EventHandler): void };
@@ -138,24 +150,34 @@ function harness(artifacts: string, tree = session(), scenario: Scenario = {}) {
 			if (options.tools === false && branch.some(entry => entry.type === "message" && entry.message.role === "toolResult")) {
 				throw new Error("The provider rejected tool opt-out with tool results in history");
 			}
-			const replyText = `Draft from ${text(branch.at(-1))}`;
+			sidePrompts.push(options.promptText);
+			const replyText = `Draft from ${options.promptText}`;
 			if (scenario.recordUsage) tree.appendEntry({ type: "model_usage" });
 			return { replyText };
 		},
 		ui: {
 			notify: (...notice: Parameters<Context["ui"]["notify"]>) => notices.push(notice),
 			custom: async (
-				factory: (...args: Parameters<Parameters<Context["ui"]["custom"]>[0]>) => { render(width: number): string[] },
+				factory: (...args: Parameters<Parameters<Context["ui"]["custom"]>[0]>) => { render(width: number): string[]; handleInput(data: string): void },
 				options?: Parameters<Context["ui"]["custom"]>[1],
 			) => {
 				const ui = { size: () => ({ columns: 100, rows: 80 }), requestRender() {}, suspend: async <T>(run: () => T) => run() };
-				const view = factory(ui, currentTheme(), new KeybindingsManager(), () => {});
+				const result = Promise.withResolvers<unknown>();
+				let closed = false;
+				const view = factory(ui, currentTheme(), new KeybindingsManager(), value => { closed = true; result.resolve(value); });
 				const screen = view.render(100).map(row => Bun.stripANSI(row).trimEnd()).join("\n");
 				views.push({ leafId: tree.getLeafId(), screen, overlay: options?.overlay });
+				view.handleInput(scenario.viewKey?.(views.length) ?? "\x1b");
+				if (!closed) view.handleInput("\x1b");
+				return result.promise;
 			},
 			select: async (_title: string, choices: string[]) => {
 				menus.push(choices);
 				return scenario.select?.(choices);
+			},
+			input: async (title: string) => {
+				replyTitles.push(title);
+				return scenario.reply?.(title);
 			},
 			editor: async (_title: string, draft: string) => {
 				drafts.push(draft);
@@ -178,8 +200,13 @@ function harness(artifacts: string, tree = session(), scenario: Scenario = {}) {
 		async focusSubagent() {
 			await emit({ type: "agent_view_changed", agentId: "child", previousAgentId: undefined, sessionId: "child" });
 		},
+		async composer(question: string, answer: string) {
+			for (const { message } of [tree.append("user", question), tree.append("assistant", answer)]) {
+				await emit({ type: "message_end", message });
+			}
+		},
 		navigate,
-		sent, drafts, menus, notices, moves, views,
+		sent, drafts, menus, notices, moves, views, replyTitles, sidePrompts,
 	};
 }
 
@@ -217,6 +244,24 @@ export async function verifyAnnotationThreadShortcut(key: string): Promise<void>
 	}
 }
 
+function toolTurn(prompt: string, stopReason: Message["stopReason"] = "stop"): Message[] {
+	return [
+		{ role: "assistant", stopReason: "toolUse", content: [
+			{ type: "text", text: "I will check the rollback steps." },
+			{ type: "toolCall", id: "verify-read", name: "read", arguments: { i: "Reading rollback steps", path: "runbook.md" } },
+		] },
+		{ role: "toolResult", content: [{ type: "text", text: "Tool output that should not be shown" }] },
+		{ role: "assistant", stopReason, content: [
+			{ type: "text", text: `Final **decision** for ${prompt.split("\n")[0]}` },
+			{ type: "text", text: "Use the previous version." },
+		] },
+	];
+}
+
+async function readState(dir: string) {
+	return JSON.parse(await readFile(join(dir, "annotate-threads.json"), "utf8"));
+}
+
 export default async function verifyAnnotateThreads(): Promise<void> {
 	const root = await mkdtemp(join(tmpdir(), "omp-annotate-threads-"));
 	const failures: string[] = [];
@@ -228,6 +273,131 @@ export default async function verifyAnnotateThreads(): Promise<void> {
 		}
 	}
 	try {
+		await check("the first turn logs the note and only the final assistant message", async () => {
+			const dir = join(root, "initial-log");
+			const run = harness(dir, session(), { open: async () => feedback(), respond: toolTurn });
+			await run.command();
+			const screen = run.views[0]?.screen ?? "";
+			assert.match(screen, /^Thread 1 of 2 · open\nQuote: Use a shared cache\nNote: Who owns invalidation\?/);
+			assert.match(screen, /Agent\nFinal decision for Annotation thread 1 of 2 about your reply above\.\nUse the previous version\./);
+			assert.doesNotMatch(screen, /\nYou\n|Discuss only this note|read-only commands|I will check|Reading rollback steps|Tool output/);
+			assert.deepEqual((await readState(dir)).threads[0].log, [{
+				kind: "note", question: "Who owns invalidation?",
+				answer: "Final **decision** for Annotation thread 1 of 2 about your reply above.\nUse the previous version.",
+				status: "complete",
+			}]);
+		});
+
+		await check("r replies from the saved branch and opens the updated log, not the composer history", async () => {
+			const dir = join(root, "thread-reply");
+			const tree = session();
+			const start = harness(dir, tree, { open: async () => feedback() });
+			await start.command();
+			await start.composer("Branch-only question", "Branch-only answer");
+			const threadLeaf = tree.getLeafId();
+			await start.navigate(tree.anchor.id);
+			const reply = harness(dir, tree, {
+				select: choices => choices[0],
+				viewKey: index => index === 1 ? "r" : "\x1b",
+				reply: () => "How do we check the rollback?",
+				respond: toolTurn,
+			});
+			await reply.command();
+			assert.deepEqual(reply.replyTitles, ["Reply to thread 1"]);
+			assert.deepEqual(reply.sent, ["How do we check the rollback?"]);
+			assert.deepEqual(reply.moves, [threadLeaf]);
+			assert.equal(tree.getBranch().find(entry => text(entry) === reply.sent[0])?.parentId, threadLeaf);
+			const screen = reply.views[1]?.screen ?? "";
+			assert.match(screen, /You\nHow do we check the rollback\?\nAgent\nFinal decision for How do we check the rollback\?\nUse the previous version\./);
+			assert.doesNotMatch(screen, /Branch-only|I will check|Reading rollback steps|Tool output/);
+			const state = await readState(dir);
+			assert.equal(state.threads[0].leafId, tree.getLeafId());
+			assert.deepEqual(state.threads[0].log.map(({ question }: { question: string }) => question), [
+				"Who owns invalidation?", "How do we check the rollback?",
+			]);
+			const finish = harness(dir, tree, { edit: () => undefined });
+			await finish.command("done");
+			assert.match(finish.sidePrompts[0] ?? "", /Use a shared cache[\s\S]*Who owns invalidation\?[\s\S]*How do we check the rollback\?[\s\S]*Use the previous version\./);
+			assert.match(finish.sidePrompts[0] ?? "", /only on (?:the|this) thread log/i);
+			assert.doesNotMatch(finish.sidePrompts[0] ?? "", /Branch-only|I will check|Reading rollback steps|Tool output|Discuss only this note/);
+		});
+
+		for (const [name, stopReason, status] of [
+			["an interrupted turn", "aborted", "interrupted"],
+			["a provider error", "error", "error"],
+		] as const) {
+			await check(`${name} keeps the partial final answer and marks its status`, async () => {
+				const dir = join(root, `turn-${status}`);
+				const run = harness(dir, session(), {
+					open: async () => feedback(),
+					respond: prompt => toolTurn(prompt, stopReason),
+				});
+				await run.command();
+				const screen = run.views[0]?.screen ?? "";
+				assert.match(screen, new RegExp(`Agent · ${status}\\nFinal decision`));
+				assert.doesNotMatch(screen, /I will check|Reading rollback steps/);
+				assert.equal((await readState(dir)).threads[0].log[0].status, status);
+			});
+		}
+
+		await check("a failed send after a tool step records an error without intermediate text", async () => {
+			const dir = join(root, "tool-failure");
+			const run = harness(dir, session(), {
+				open: async () => feedback(),
+				respond: prompt => toolTurn(prompt).slice(0, 2),
+				afterReply: () => { throw new Error("Provider disconnected"); },
+			});
+			await run.command();
+			const screen = run.views[0]?.screen ?? "";
+			assert.match(screen, /Agent · error/);
+			assert.doesNotMatch(screen, /I will check|Reading rollback steps|Tool output/);
+			assert.deepEqual((await readState(dir)).threads[0].log, [{
+				kind: "note", question: "Who owns invalidation?", answer: "", status: "error",
+			}]);
+		});
+
+		for (const [name, reply] of [["cancel", undefined], ["blank", "  "]] as const) {
+			await check(`a ${name} reply returns to the same view without sending`, async () => {
+				const dir = join(root, `reply-${name}`);
+				const run = harness(dir, session(), {
+					open: async () => feedback(),
+					viewKey: index => index === 1 ? "r" : "\x1b",
+					reply: () => reply,
+				});
+				await run.command();
+				assert.deepEqual(run.replyTitles, ["Reply to thread 1"]);
+				assert.equal(run.sent.length, 1, "only the initial thread prompt is sent");
+				assert.equal(run.views.length, 2);
+				assert.equal(run.views[0]?.screen, run.views[1]?.screen);
+			});
+		}
+
+		await check("a reply to a legacy done thread reopens it and saves the previous conclusion", async () => {
+			const dir = join(root, "legacy-done");
+			const tree = session();
+			tree.navigate(tree.anchor.id);
+			const first = tree.append("user", "Legacy question not in the log");
+			const leaf = tree.append("assistant", "Legacy answer not in the log");
+			await mkdir(dir);
+			await writeFile(join(dir, "annotate-threads.json"), JSON.stringify({
+				anchorId: tree.anchor.id,
+				threads: [{ ...notes[0], status: "done", firstId: first.id, leafId: leaf.id, conclusion: "Previous conclusion" }],
+			}));
+			const reply = harness(dir, tree, {
+				select: choices => choices[0], viewKey: index => index === 1 ? "r" : "\x1b",
+				reply: () => notes[0]!.note,
+			});
+			await reply.command();
+			assert.match(reply.views[0]?.screen ?? "", /Thread 1 of 1 · done[\s\S]*No thread messages recorded yet\.[\s\S]*Previous conclusion[\s\S]*r reply to reopen · Esc close/);
+			assert.doesNotMatch(reply.views[0]?.screen ?? "", /Legacy question|Legacy answer/);
+			assert.match(reply.views[1]?.screen ?? "", /Thread 1 of 1 · open[\s\S]*You\nWho owns invalidation\?\nAgent\nAnswer to: Who owns invalidation\?/);
+			assert.doesNotMatch(reply.views[1]?.screen ?? "", /Previous conclusion/);
+			assert.equal((await readState(dir)).threads[0].conclusion, "Previous conclusion");
+			const finish = harness(dir, tree, { edit: draft => draft.startsWith("Draft from") ? "Updated conclusion" : undefined });
+			await finish.command("done");
+			assert.equal((await readState(dir)).threads[0].conclusion, "Updated conclusion");
+		});
+
 		const artifacts = join(root, "run");
 		const tree = session();
 		const start = harness(artifacts, tree, {
@@ -252,7 +422,9 @@ export default async function verifyAnnotateThreads(): Promise<void> {
 		assert.match(resume.menus[0]![1]!, /2.+pending.+whole reply/i);
 		assert.ok(!resume.menus[0]!.includes("Send conclusions"));
 		await resume.command("done");
-		assert.match(resume.drafts[0]!, /Answer to: Annotation thread 1 of 2/);
+		await check("cancelling the first conclusion still drafts from the log", async () => {
+			assert.match(resume.drafts[0]!, /Answer to: Annotation thread 1 of 2/);
+		});
 		assert.deepEqual(tree.getBranch(), beforeCancel, "cancelling the conclusion keeps the thread open");
 		assert.deepEqual(resume.sent, []);
 		await resume.command();
@@ -265,6 +437,9 @@ export default async function verifyAnnotateThreads(): Promise<void> {
 		assert.ok(!tree.getBranch().some(entry => entry.id === first.id));
 		assert.match(text(second), /Annotation thread 2 of 2.+\n> \(the whole reply\)\nNote: Explain how the plan rolls back\./);
 		assert.doesNotMatch(text(second), /invalidation/);
+		await check("concluding a thread starts the next one and opens its view", async () => {
+			assert.match(completeFirst.views[0]?.screen ?? "", /Thread 2 of 2 · open[\s\S]*Answer to: Annotation thread 2 of 2/);
+		});
 
 		tree.append("user", "Can you **restore** the previous version?");
 		tree.appendEntry({
@@ -287,7 +462,7 @@ export default async function verifyAnnotateThreads(): Promise<void> {
 		await switchToOpen.command();
 		assert.equal(tree.getBranch().at(-1)?.id, secondLeaf.id, "switching back keeps follow-up messages");
 
-		await check("selecting the current thread shows only its discussion in branch order", async () => {
+		await check("selecting the current thread shows its log without branch-only conversation", async () => {
 			const current = harness(artifacts, tree, { select: choices => choices[1] });
 			const branch = tree.getBranch();
 			await current.pressShortcut("alt+shift+a");
@@ -299,26 +474,17 @@ export default async function verifyAnnotateThreads(): Promise<void> {
 			assert.equal(view.leafId, secondLeaf.id);
 			assert.equal(view.overlay, true);
 			assert.match(view.screen, /^Thread 2 of 2 · open\nQuote: \(the whole reply\)\nNote: Explain how the plan rolls back\.\n/);
-			let after = 0;
-			for (const line of [
-				"Annotation thread 2 of 2", "Answer to: Annotation thread 2 of 2",
-				"Can you restore the previous version?", "I will check the rollback steps.",
-				"read · Reading rollback steps", "The steps include a restore command.",
-				"Visible thread notice", "Thread two follow-up",
-			]) {
-				const next = view.screen.indexOf(line, after);
-				assert.ok(next >= after, `Expected to see "${line}" in order:\n${view.screen}`);
-				after = next + line.length;
-			}
-			assert.doesNotMatch(view.screen, /Tool output that should not be shown|Hidden custom message|Hidden state data|What is the plan\?|Who owns invalidation\?/);
-			assert.match(view.screen, /Reply below to continue, or run \/annotate-threads done to conclude it\./);
+			assert.match(view.screen, /Agent\nAnswer to: Annotation thread 2 of 2/);
+			assert.doesNotMatch(view.screen, /\nYou\n|Can you restore|I will check|Reading rollback steps|steps include a restore|Tool output|Hidden custom message|Hidden state data|Visible thread notice|Thread two follow-up|What is the plan\?|Who owns invalidation\?/);
+			assert.match(view.screen, /r reply · Esc close · \/annotate-threads done to conclude/);
 		});
 
 		await check("selecting another started thread navigates before showing its history", async () => {
 			assert.deepEqual(switchToOpen.moves, [secondLeaf.id]);
 			assert.equal(switchToOpen.views.length, 1, "switching to an open thread opens its history");
 			assert.equal(switchToOpen.views[0]!.leafId, secondLeaf.id);
-			assert.match(switchToOpen.views[0]!.screen, /Thread two follow-up/);
+			assert.match(switchToOpen.views[0]!.screen, /Answer to: Annotation thread 2 of 2/);
+			assert.doesNotMatch(switchToOpen.views[0]!.screen, /Thread two follow-up/);
 			assert.doesNotMatch(switchToOpen.views[0]!.screen, /Who owns invalidation\?|The cache owner handles invalidation\./);
 		});
 
@@ -328,7 +494,7 @@ export default async function verifyAnnotateThreads(): Promise<void> {
 			const screen = switchToDone.views[0]!.screen;
 			assert.match(screen, /^Thread 1 of 2 · done\nQuote: Use a shared cache\nNote: Who owns invalidation\?\n/);
 			assert.match(screen, /Answer to: Annotation thread 1 of 2[\s\S]*The cache owner handles invalidation\./);
-			assert.match(screen, /This thread is done\. Reply below to reopen the discussion, or pick another thread\./);
+			assert.match(screen, /r reply to reopen · Esc close/);
 			assert.doesNotMatch(screen, /Thread two follow-up|Can you restore the previous version\?/);
 		});
 
@@ -343,7 +509,10 @@ export default async function verifyAnnotateThreads(): Promise<void> {
 			edit: draft => draft.startsWith("Draft from") ? "Rollback restores the previous version." : undefined,
 		});
 		await completeSecond.command("done");
-		assert.match(completeSecond.drafts[0]!, /Thread two follow-up/);
+		await check("the conclusion draft uses the selected thread log and not the branch", async () => {
+			assert.match(completeSecond.drafts[0]!, /Answer to: Annotation thread 2 of 2/);
+			assert.doesNotMatch(completeSecond.drafts[0]!, /Thread two follow-up/);
+		});
 		assert.deepEqual(completeSecond.sent, [], "cancelling the combined conclusion does not send it");
 		assert.match(completeSecond.drafts[1]!, /## Thread 1: "Use a shared cache"\nNote: Who owns invalidation\?\nConclusion: The cache owner handles invalidation\./);
 		assert.match(completeSecond.drafts[1]!, /## Thread 2: "\(the whole reply\)"\nNote: Explain how the plan rolls back\.\nConclusion: Rollback restores the previous version\./);
@@ -435,7 +604,7 @@ export default async function verifyAnnotateThreads(): Promise<void> {
 			const pending = harness(dir, tree, { select: choices => choices[1] });
 			await pending.command();
 			assert.match(pending.sent[0] ?? "", /^Annotation thread 2 of 2/);
-			assert.deepEqual(pending.views, [], "selecting a pending thread sends its prompt without a history view");
+			assert.match(pending.views[0]?.screen ?? "", /Thread 2 of 2 · open[\s\S]*Answer to: Annotation thread 2 of 2/);
 			const secondLeaf = tree.getLeafId()!;
 			const manual = harness(dir, tree);
 			await manual.navigate(firstLeaf);
@@ -446,7 +615,7 @@ export default async function verifyAnnotateThreads(): Promise<void> {
 			assert.equal(tree.getLeafId(), latest.id, "the menu must not rewind to the older reply");
 		});
 
-		await check("a thread with no reply can be read on its branch but cannot be reopened from elsewhere", async () => {
+		await check("a legacy user-only thread can be read without visiting its branch", async () => {
 			const dir = join(root, "user-leaf");
 			const tree = session();
 			tree.navigate(tree.anchor.id);
@@ -458,13 +627,14 @@ export default async function verifyAnnotateThreads(): Promise<void> {
 			}));
 			const current = harness(dir, tree, { select: choices => choices[0] });
 			await current.command();
-			assert.match(current.views[0]?.screen ?? "", /Question before an interruption/);
+			assert.match(current.views[0]?.screen ?? "", /No thread messages recorded yet\./);
+			assert.doesNotMatch(current.views[0]?.screen ?? "", /Question before an interruption/);
 			await current.navigate(tree.anchor.id);
 			const elsewhere = harness(dir, tree, { select: choices => choices[0] });
 			await elsewhere.command();
 			assert.equal(tree.getLeafId(), tree.anchor.id);
-			assert.deepEqual(elsewhere.views, []);
-			assert.match(elsewhere.notices[0]?.[0] ?? "", /Thread 1 has no reply yet.*\/tree.*restore its prompt/);
+			assert.match(elsewhere.views[0]?.screen ?? "", /No thread messages recorded yet\./);
+			assert.deepEqual(elsewhere.notices, []);
 		});
 
 		for (const [name, state] of [

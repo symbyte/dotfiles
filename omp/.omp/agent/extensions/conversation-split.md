@@ -47,19 +47,21 @@ The local review excludes uncommitted changes. If its patch exceeds 50,000 chara
 
 ## Annotation threads
 
-Use Alt+Shift+A or `/annotate-threads` to open the standard annotation overlay on the latest assistant reply in a saved session. Each note, including a whole-reply note, starts its own branch from that reply. Discuss the note with the main model. Keep changes for the final turn.
+Use Alt+Shift+A or `/annotate-threads` to add notes to the latest assistant reply in a saved session. Each note, including a whole-reply note, starts its own branch from that reply. Discuss the note with the main model. Keep changes for the final turn.
 
 | Control | Action |
 | --- | --- |
 | Alt+Shift+A or `/annotate-threads` during a run | Start or resume a thread, or abandon the run without removing its branches. |
-| `/annotate-threads done` on a thread | Ask the model to draft a conclusion in a side turn. Edit and save the draft to start the next pending thread. Cancel the editor to leave the thread open. |
+| `/annotate-threads done` on a thread | Draft a conclusion from the thread log. Edit and save the draft to start the next pending thread. Cancel the editor to leave the thread unchanged. |
 | **Send conclusions** | Review and send all conclusions as one message from the original reply. This choice is available after every thread is done. |
 
-Select an open or done thread to read its history over the transcript. The view shows its quote, note, messages and short tool call summaries. A done thread also shows its saved conclusion. The view starts at the newest message. Use Up, Down, PageUp, PageDown, Home or End to scroll. Press Escape or Enter to return to the composer on that thread's branch.
+The thread view shows the quote, note, and recorded exchanges. Each exchange shows only the final answer, not tool activity or intermediate text. A done thread also shows its saved conclusion. Older runs start with an empty log; the extension does not copy prior messages from the branch.
 
-Select a pending thread to send its first message and see the reply in the transcript. If you leave a thread before its first reply, use `/tree` to restore its prompt from another branch.
+The view opens at the newest entry. Use Up, Down, PageUp, PageDown, Home or End to scroll. Press Escape or Enter to close the view. Press `r` to enter a thread reply. The reply and answer appear in the transcript, then the view opens with the new exchange. Messages sent from the normal composer never enter the thread log. A reply reopens a done thread and keeps its previous conclusion until you save a new one.
 
-The side turn sends the thread context to the model provider. Nothing appears while the model drafts the conclusion. The editor opens when the draft is ready.
+Select a pending thread to send its first message. The view opens when the turn ends. If the thread has no reply yet and you leave its branch, use `/tree` to restore it.
+
+The side turn sends the current conversation context to the model provider. The prompt asks the model to use only the quote, note, and thread log. The editor opens when the draft is ready.
 
 After the last thread, the extension opens the combined conclusion for review. Cancel it to send later from the menu. An active run remains available when you resume the session. Use these commands from the main view.
 
