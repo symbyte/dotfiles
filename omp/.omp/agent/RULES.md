@@ -150,7 +150,7 @@ ones that pin mutable contracts".
   To check that one exists, run `test -f`. To use one, let the tool that owns
   it read it.
 
-## Proof of facts
+## Proof
 
 - Give each fact in a reply or a hand-off its proof. The proof is the
   command and what it printed, or the file and line.
@@ -159,6 +159,27 @@ ones that pin mutable contracts".
 - If you cannot prove a fact, check it first. If no tool can check it, do
   not state it. Ask me for what you need to check it. A subagent names that
   need in its hand-off.
+- A message that reports a task as finished must hold evidence for each
+  result of the task that someone can observe. Put it under the bold label
+  **Evidence:**. For each result, the evidence:
+  - shows the observed value itself: quoted output, a response body, a query
+    result, a log line, or a path or link to a screenshot or file;
+  - names where it was observed: the URL, command, query or record;
+  - comes from after the last change to that result.
+- What counts as evidence for each kind of result:
+  - a page or UI state: a screenshot path, and the exact text or value it
+    shows;
+  - an API call or a command: the command, its exit code and the relevant
+    output;
+  - stored data: the read-only query and the rows it returned;
+  - a file or configuration: the path and the relevant lines, or a diff;
+  - a sent message (Slack, Linear, GitHub): a link to the posted item, read
+    back after posting;
+  - a change in AWS: a describe or get call that shows the new state.
+- A test that passes is evidence about the test, not about the result.
+- If a result cannot be observed, list it under **Evidence:** as a gap and
+  say what would close it.
+- A message without this evidence is a status update, not a finished task.
 
 ## AWS
 

@@ -46,6 +46,8 @@
   3. For each decision: what the thing is and where it lives, what it does
      now, the evidence, each option with its cost, and your recommendation.
   4. These labeled lists, each started on a new line with its bold label:
+     - **Evidence:** for a finished task, the evidence that RULES.md "Proof"
+       asks for, and each gap.
      - **Not done:** work that is not done, committed, posted or pushed.
      - **Risks:** each risk, and when it applies.
      - **Failed steps:** each failed step and its workaround.
