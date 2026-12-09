@@ -12,6 +12,7 @@ verified_in_dev_state='Verified in Dev'
 declare -A not_ours=(
     [ENG-5897]='we were told not to work it (2026-12-03)'
     [ENG-5345]='skipped until Geoffrey says whether to cancel it now that Stetson has signed (2026-12-04)'
+    [ENG-5465]='abandoned for now: the code shipped in ENG-5096; the count and reprocess left wait on LLM-3293 (2026-12-09)'
 )
 turn_on_title='^turn on[:[:space:]]'
 
