@@ -4,6 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
+import type { CustomMessageEntry } from "@oh-my-pi/pi-coding-agent/session/session-entries";
 import nestedAgentsMd from "../../hooks/pre/nested-agents-md.ts";
 import type { TestResultDetails } from "../../session-baseline/test/extension-session.ts";
 import { rulesRefusal } from "../rules.ts";
@@ -15,7 +16,11 @@ const blockedBy = (...files: Array<[string, string]>) => ({
 });
 
 type ToolInput = Parameters<typeof rulesRefusal>[1];
-type TestContext = { cwd: string; agent: { kind: "main" | "sub"; id: string } };
+type TestContext = {
+	cwd: string;
+	agent: { kind: "main" | "sub"; id: string };
+	sessionManager: { getBranch: () => readonly CustomMessageEntry[] };
+};
 type TestResultIdentity = { toolCallId: string; parentToolCallId?: string };
 type TestEvent = { toolName: string; input: ToolInput; details?: TestResultDetails } & Partial<TestResultIdentity>;
 type ToolHandler = (
@@ -23,12 +28,25 @@ type ToolHandler = (
 	ctx: TestContext,
 ) => Promise<{ block?: boolean; reason?: string } | undefined> | void;
 
-const session = (cwd: string, kind: "main" | "sub" = "sub") => {
+const kickoffEntry: CustomMessageEntry = {
+	type: "custom_message",
+	customType: "skill-prompt",
+	details: { name: "kickoff" },
+	content: "/skill:kickoff",
+	display: true,
+	id: "kickoff",
+	parentId: null,
+	timestamp: new Date(0).toISOString(),
+};
+
+const session = (cwd: string, kind: "main" | "sub" = "sub", getBranch: () => readonly CustomMessageEntry[] = () => [kickoffEntry]) => {
 	const handlers = new Map<string, ToolHandler>();
+	const warnings: string[] = [];
 	nestedAgentsMd({
 		on(name: string, handler: ToolHandler) { handlers.set(name, handler); },
+		logger: { warn: (message: string) => warnings.push(message) },
 	} as ExtensionAPI);
-	const context = { cwd, agent: { kind, id: kind } };
+	const context = { cwd, agent: { kind, id: kind }, sessionManager: { getBranch } };
 	const call = (toolName: string, input: ToolInput) => {
 		const handle = handlers.get("tool_call");
 		if (!handle) throw new Error("Missing tool_call handler");
@@ -36,7 +54,7 @@ const session = (cwd: string, kind: "main" | "sub" = "sub") => {
 	};
 	const result = (toolName: string, details?: TestResultDetails, identity: TestResultIdentity = { toolCallId: toolName }) =>
 		handlers.get("tool_result")?.({ toolName, input: {}, details, ...identity }, context);
-	return { call, result, write: (path: string) => call("write", { path, content: "new text" }) };
+	return { call, result, warnings, write: (path: string) => call("write", { path, content: "new text" }) };
 };
 
 let temp: string;
@@ -80,12 +98,30 @@ test("only subagents get root rules when there is no root CLAUDE.md", async () =
 	expect(await session(repo, "main").write("a/notes.md")).toEqual(blockedBy(["a/AGENTS.md", "Nested rules"]));
 });
 
-test("the main session only receives rules for edits the delegation gate allows", async () => {
+test("the main session in kickoff only receives rules for edits the delegation gate allows", async () => {
 	put("a/AGENTS.md", "Nested rules");
 	const agent = session(repo, "main");
 
 	expect(await agent.write("a/x.ts")).toBeUndefined();
 	expect(await agent.write("a/notes.md")).toEqual(blockedBy(["a/AGENTS.md", "Nested rules"]));
+});
+
+test("a main-session TypeScript edit gets nested rules outside kickoff, then can proceed", async () => {
+	put("a/AGENTS.md", "Nested rules");
+	const agent = session(repo, "main", () => []);
+	const input = { input: "[a/x.ts#ABCD]\nPUT 1.=1:\n+export const x = 2;\n" };
+
+	expect(await agent.call("edit", input)).toEqual(blockedBy(["a/AGENTS.md", "Nested rules"]));
+	expect(await agent.call("edit", input)).toBeUndefined();
+});
+
+test("main-session reads and Markdown edits do not warn when the session branch is unavailable", async () => {
+	put("a/AGENTS.md", "Nested rules");
+	const agent = session(repo, "main", () => { throw new Error("branch unavailable"); });
+
+	expect(await agent.call("read", { path: "a/x.ts" })).toBeUndefined();
+	expect(await agent.write("a/notes.md")).toEqual(blockedBy(["a/AGENTS.md", "Nested rules"]));
+	expect(agent.warnings).toEqual([]);
 });
 
 test("a retry and later edits pass; a sibling edit delivers only the new sibling rules", async () => {

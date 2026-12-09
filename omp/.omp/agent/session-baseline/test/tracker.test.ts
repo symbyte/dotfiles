@@ -3,6 +3,7 @@ import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
+import type { CustomMessageEntry } from "@oh-my-pi/pi-coding-agent/session/session-entries";
 import commentPolicy from "../../hooks/post/comment-policy.ts";
 import reactEffectBan from "../../hooks/post/react-effect-ban.ts";
 import delegateCode from "../../hooks/pre/delegate-code.ts";
@@ -58,12 +59,23 @@ const withUpstreamComment = (): string => {
 	return root;
 };
 
+const kickoffEntry: CustomMessageEntry = {
+	type: "custom_message",
+	customType: "skill-prompt",
+	details: { name: "kickoff" },
+	content: "/skill:kickoff",
+	display: true,
+	id: "kickoff",
+	parentId: null,
+	timestamp: new Date(0).toISOString(),
+};
+
 test.each([
 	["a serial Bash call", "bash", false],
 	["a concurrent eval call", "eval", true],
 ] as const)("all three hooks share one Git status per side of %s", async (_name, tool, concurrent) => {
 	const root = repo({ "a.ts": "export const value = 1;\n", "notes.md": "before\n" });
-	const main = testExtensionSession(root, "main");
+	const main = testExtensionSession(root, "main", undefined, [kickoffEntry]);
 	delegateCode(main.pi);
 	commentPolicy(main.pi);
 	reactEffectBan(main.pi);
@@ -87,7 +99,7 @@ test.each([
 
 test("an undone Bash write does not make the policies claim a file another session adds later", async () => {
 	const root = repo({});
-	const main = testExtensionSession(root, "main");
+	const main = testExtensionSession(root, "main", undefined, [kickoffEntry]);
 	delegateCode(main.pi);
 	commentPolicy(main.pi);
 	reactEffectBan(main.pi);

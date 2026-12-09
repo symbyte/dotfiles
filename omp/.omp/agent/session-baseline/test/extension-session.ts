@@ -1,4 +1,5 @@
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
+import type { CustomMessageEntry } from "@oh-my-pi/pi-coding-agent/session/session-entries";
 import type { Finding, Scanner } from "../baseline.ts";
 import { trackSession } from "../tracker.ts";
 
@@ -25,7 +26,7 @@ export type TestResultDetails = AstFiles | AstResolve | {
 	readonly toolCommands: readonly { readonly tool: "resolve" | "reject"; readonly mode: "execute"; readonly exitCode: number; readonly inner: AstResolve }[];
 };
 type TestEvent = { readonly toolName?: string; readonly input?: ToolInput; readonly toolCallId?: string; readonly isError?: boolean; readonly messages?: TestMessage[]; readonly details?: TestResultDetails };
-type TestBranch = { type: string; customType: string; data: unknown }[];
+type TestBranch = ({ type: "custom"; customType: string; data: unknown } | CustomMessageEntry)[];
 type TestContext = {
 	readonly cwd: string;
 	readonly agent: { readonly kind: "main" | "sub"; readonly id: string };
@@ -34,9 +35,9 @@ type TestContext = {
 type HookResult = { readonly decision: "block"; readonly reason: string } | { readonly additionalContext: string } | { readonly messages: TestMessage[] } | void;
 type Handler = (event: TestEvent, ctx: TestContext) => HookResult | Promise<HookResult>;
 
-export const testExtensionSession = (cwd: string, kind: "main" | "sub", sessionFile?: string) => {
+export const testExtensionSession = (cwd: string, kind: "main" | "sub", sessionFile?: string, initialBranch: readonly TestBranch[number][] = []) => {
 	const handlers = new Map<string, Handler[]>();
-	const branch: TestBranch = [];
+	const branch: TestBranch = [...initialBranch];
 	const warnings: string[] = [];
 	const pi = {
 		on: (name: string, handler: Handler) => handlers.set(name, [...(handlers.get(name) ?? []), handler]),

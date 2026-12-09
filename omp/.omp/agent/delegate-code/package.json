@@ -2,7 +2,7 @@
   "name": "delegate-code",
   "private": true,
   "type": "module",
-  "description": "Refuses code changes from the top-level omp session so they go to implementer subagents, per ~/.omp/agent/AGENTS.md",
+  "description": "Refuses top-level code changes in omp kickoff sessions so implementer subagents make them",
   "scripts": {
     "test": "bun test"
   }

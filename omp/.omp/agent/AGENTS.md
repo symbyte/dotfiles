@@ -1,11 +1,14 @@
 ## Planning and delegating
 
-- The top-level session plans, delegates and reviews; it never implements
-  code. It may still write meta files: plans, work logs, notes, PR and
-  ticket text. A hook refuses its edits to code files.
-- Split implementation into units that each own a separate set of files, and
-  run them as parallel `implementer` subagents. A unit that needs another's
-  changes starts after those land.
+- In a session that ran the kickoff skill (`/skill:kickoff`, which
+  `dev --kickoff` and `next` start), the top-level session plans, delegates
+  and reviews; it never implements code. It may still write meta files:
+  plans, work logs, notes, PR and ticket text. A hook refuses its edits to
+  code files in those sessions. In every other session, the top-level
+  session may write code itself.
+- When a session delegates, split implementation into units that each own a
+  separate set of files, and run them as parallel `implementer` subagents. A
+  unit that needs another's changes starts after those land.
 - Give each implementer a spec: Goal, Read first, Interface, Scope (the files
   it may change), Acceptance (the checks to run) and Do not. Copy in the
   constraints from this conversation it cannot see. If you cannot write the

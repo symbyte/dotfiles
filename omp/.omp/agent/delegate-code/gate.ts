@@ -1,12 +1,32 @@
 import { closeSync, fstatSync, openSync, readSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, extname, join, resolve } from "node:path";
+import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
+import type { SessionEntry } from "@oh-my-pi/pi-coding-agent/session/session-entries";
 import { editedPaths } from "../session-baseline/tracker.ts";
 
 const codeExtensions = ".ts .tsx .js .jsx .mjs .cjs .mts .cts .py .go .rs .java .kt .rb .php .vue .svelte .mdx .sh .bash .zsh .lua .sql .prisma .css .scss .html .c .h .cpp .swift";
 const extensions = new Set(codeExtensions.split(" "));
 const configuration = "configuration (.yml, .yaml, .toml, .ini, .json, .env.example, .gitignore, .editorconfig, Dockerfile, Makefile)";
 const configurationNames = new Set([".gitignore", ".editorconfig", "dockerfile", "makefile"]);
+
+export const isKickoffSession = (entries: readonly SessionEntry[]): boolean =>
+	entries.some(entry => {
+		if (entry.type !== "custom_message" || entry.customType !== "skill-prompt") return false;
+		const { details } = entry;
+		return typeof details === "object" && details !== null && "name" in details && details.name === "kickoff";
+	});
+
+export const shouldEnforceDelegation = (ctx: ExtensionContext, logger: ExtensionAPI["logger"]): boolean => {
+	if (ctx.agent.kind !== "main") return false;
+	try {
+		if (!ctx.sessionManager) throw new Error("Session manager unavailable");
+		return isKickoffSession(ctx.sessionManager.getBranch());
+	} catch (error) {
+		logger.warn("Could not read the session branch; enforcing code delegation", { cwd: ctx.cwd, error: String(error) });
+		return true;
+	}
+};
 
 const mayContainCredentials = (path: string): boolean => /^\.env/i.test(basename(path)) ||
 	/(?:^|\/)\.config\/[^/]+\/credentials[^/]*$/i.test(path) || basename(path) === "credentials";
@@ -70,7 +90,7 @@ export const codeTargets = (toolName: string, input: ToolInput, cwd = process.cw
 const guidance = "Spawn an `implementer` with a spec instead: the goal, the files it may change, and the checks to run.";
 
 const refusal = (paths: readonly string[]): string =>
-	`The top-level session plans and delegates; code changes go to \`implementer\` subagents (~/.omp/agent/AGENTS.md), so this change to ${paths.join(", ")} was refused. ${guidance} That includes fixes the comment or React effect checks ask for. Code files are ${codeExtensions} and executable extensionless scripts with a shebang. Markdown, text, ${configuration}, and internal URLs such as local:// stay writable here.`;
+	`In a kickoff session, the top-level session plans and delegates; code changes go to \`implementer\` subagents (~/.omp/agent/AGENTS.md), so this change to ${paths.join(", ")} was refused. ${guidance} That includes fixes the comment or React effect checks ask for. Code files are ${codeExtensions} and executable extensionless scripts with a shebang. Markdown, text, ${configuration}, and internal URLs such as local:// stay writable here.`;
 
 export const delegationRefusal = (agent: "main" | "sub", toolName: string, input: ToolInput, cwd?: string): string | undefined => {
 	const targets = agent === "main" ? codeTargets(toolName, input, cwd) : [];
@@ -115,4 +135,4 @@ export const backgroundWriteRefusal = (toolName: string, input: ToolInput, cwd: 
 };
 
 export const rollbackNotice = (paths: readonly string[]): string =>
-	`The changes to these code files were undone: ${paths.map(path => JSON.stringify(path)).join(", ")}. The top-level session must delegate these changes. ${guidance}`;
+	`The changes to these code files were undone: ${paths.map(path => JSON.stringify(path)).join(", ")}. In a kickoff session, the top-level session must delegate these changes. ${guidance}`;

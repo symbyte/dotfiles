@@ -1,5 +1,5 @@
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
-import { backgroundWriteRefusal, delegationRefusal, rollbackNotice } from "../../delegate-code/gate.ts";
+import { backgroundWriteRefusal, delegationRefusal, rollbackNotice, shouldEnforceDelegation } from "../../delegate-code/gate.ts";
 import { captureGateBaselines, rollbackCode } from "../../delegate-code/working-tree.ts";
 import { acquireCallSnapshot, type CallSnapshot } from "../../session-baseline/call-snapshot.ts";
 import type { WorkingTree } from "../../session-baseline/working-tree.ts";
@@ -15,7 +15,7 @@ export default function delegateCode(pi: ExtensionAPI): void {
 	pi.on("session_start", reset);
 	pi.on("session_switch", reset);
 	pi.on("tool_call", async (event, ctx) => {
-		if (ctx.agent.kind !== "main") return;
+		if (!shouldEnforceDelegation(ctx, pi.logger)) return;
 		const reason = delegationRefusal(ctx.agent.kind, event.toolName, event.input, ctx.cwd) ??
 			backgroundWriteRefusal(event.toolName, event.input, ctx.cwd);
 		if (reason !== undefined) return { block: true, reason };

@@ -1,8 +1,9 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { chmod, mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
+import type { CustomMessageEntry, SessionEntry } from "@oh-my-pi/pi-coding-agent/session/session-entries";
 import delegateCode from "../../hooks/pre/delegate-code.ts";
 import { captureTrees } from "../../session-baseline/working-tree.ts";
 
@@ -44,10 +45,28 @@ const inDirectoryWithUnreadableSibling = async (run: (cwd: string, repository: s
 
 const commitFixture = (cwd: string) => execute(cwd, ["git", "--no-pager", "-c", "user.name=Gate Test", "-c", "user.email=gate@example.test", "-c", "commit.gpgsign=false", "commit", "-qm", "Fixture"]);
 
-const toolSession = (cwd: string, kind: "main" | "sub") => {
+const skillPrompt = (name: string): CustomMessageEntry<{ name: string }> => ({
+	type: "custom_message",
+	customType: "skill-prompt",
+	details: { name },
+	content: `/skill:${name}`,
+	display: true,
+	id: name,
+	parentId: null,
+	timestamp: new Date(0).toISOString(),
+});
+
+type SessionManager = { getBranch: () => readonly SessionEntry[] };
+
+const toolSession = (
+	cwd: string,
+	kind: "main" | "sub",
+	sessionManager: SessionManager | null = { getBranch: () => [skillPrompt("kickoff")] },
+) => {
 	type Result = { block?: boolean; reason?: string; additionalContext?: string } | undefined;
-	type Event = { toolName: string; toolCallId: string; input: { command?: string; async?: boolean; name?: string } };
-	type Handler = (event: Event, ctx: { cwd: string; agent: { kind: typeof kind } }) => Result | Promise<Result>;
+	type Event = { toolName: string; toolCallId: string; input: { input?: string; command?: string; async?: boolean; name?: string } };
+	type Context = { cwd: string; agent: { kind: typeof kind }; sessionManager?: SessionManager };
+	type Handler = (event: Event, ctx: Context) => Result | Promise<Result>;
 	const handlers = new Map<string, Handler>();
 	const warnings: unknown[] = [];
 	const pi = {
@@ -55,7 +74,8 @@ const toolSession = (cwd: string, kind: "main" | "sub") => {
 		logger: { warn: (...args: unknown[]) => warnings.push(args) },
 	};
 	delegateCode(pi as ExtensionAPI);
-	const ctx = { cwd, agent: { kind } };
+	const ctx: Context = { cwd, agent: { kind } };
+	if (sessionManager !== null) ctx.sessionManager = sessionManager;
 	return {
 		call: (event: Event) => handlers.get("tool_call")?.(event, ctx),
 		result: (event: Event) => handlers.get("tool_result")?.(event, ctx),
@@ -82,7 +102,7 @@ permissionTest("a main-session Bash call can run outside Git beside an unreadabl
 }));
 
 test.each([
-	["main-session Bash code write is undone", "main", "a.ts", false],
+	["main-session Bash code write is undone in a kickoff session", "main", "a.ts", false],
 	["subagent Bash code write stays", "sub", "a.ts", true],
 	["main-session Bash Markdown write stays", "main", "notes.md", true],
 ] as const)("%s", async (_description, kind, file, stays) => inRepository(async cwd => {
@@ -99,10 +119,86 @@ test.each([
 	} else {
 		expect(await Bun.file(join(cwd, file)).exists()).toBe(false);
 		expect(result?.additionalContext).toContain("undone");
+		expect(result?.additionalContext).toContain("In a kickoff session");
 		expect(result?.additionalContext).toContain(file);
 		expect(result?.additionalContext).toContain("implementer");
 	}
 	expect(session.warnings).toEqual([]);
+}));
+
+test("a main-session Bash code write stays without a kickoff entry and does not snapshot Git", async () => inRepository(async cwd => {
+	const session = toolSession(cwd, "main", { getBranch: () => [] });
+	const command = "printf 'export const a = 1;\\n' > a.ts";
+	const event = { toolName: "bash", toolCallId: "1", input: { command } };
+	const spawn = spyOn(Bun, "spawn");
+	try {
+		expect(await session.call(event)).toBeUndefined();
+		execute(cwd, ["bash", "-c", command]);
+		expect((await session.result(event))?.additionalContext).toBeUndefined();
+		expect(spawn.mock.calls.filter(([args]) => Array.isArray(args) && args[0] === "git" && args.includes("status"))).toEqual([]);
+		expect(await readFile(join(cwd, "a.ts"), "utf8")).toBe("export const a = 1;\n");
+		expect(session.warnings).toEqual([]);
+	} finally {
+		spawn.mockRestore();
+	}
+}));
+
+const editCall = (toolCallId: string) => ({
+	toolName: "edit",
+	toolCallId,
+	input: { input: "[a.ts#ABCD]\nPUT 1.=1:\n+export const a = 1;\n" },
+});
+
+test("a main-session TypeScript edit is refused in a kickoff session", async () => inRepository(async cwd => {
+	const session = toolSession(cwd, "main");
+	expect(await session.call(editCall("1"))).toEqual({ block: true, reason: expect.stringContaining("In a kickoff session") });
+}));
+
+test("a main-session TypeScript edit is allowed without a kickoff entry", async () => inRepository(async cwd => {
+	const session = toolSession(cwd, "main", { getBranch: () => [] });
+	expect(await session.call(editCall("1"))).toBeUndefined();
+}));
+
+test("a main-session TypeScript edit is allowed after invoking only the brief skill", async () => inRepository(async cwd => {
+	const session = toolSession(cwd, "main", { getBranch: () => [skillPrompt("brief")] });
+	expect(await session.call(editCall("1"))).toBeUndefined();
+}));
+
+test("main-session edits follow the current branch after navigating the session tree", async () => inRepository(async cwd => {
+	let branch: SessionEntry[] = [skillPrompt("kickoff")];
+	const session = toolSession(cwd, "main", { getBranch: () => branch });
+	expect(await session.call(editCall("1"))).toMatchObject({ block: true });
+	branch = [];
+	expect(await session.call(editCall("2"))).toBeUndefined();
+}));
+
+const unavailableBranches = [
+	["the session manager is missing", null],
+	["reading the branch throws", { getBranch: () => { throw new Error("branch unavailable"); } }],
+] as const;
+
+test.each(unavailableBranches)("a main-session edit is refused and warns once when %s", async (_description, sessionManager) => inRepository(async cwd => {
+	const session = toolSession(cwd, "main", sessionManager);
+	expect(await session.call(editCall("1"))).toMatchObject({ block: true });
+	expect(session.warnings).toEqual([[expect.stringContaining("session branch"), expect.objectContaining({ cwd })]]);
+}));
+
+test.each(unavailableBranches)("a subagent Bash code write stays without a warning when %s", async (_description, sessionManager) => inRepository(async cwd => {
+	const session = toolSession(cwd, "sub", sessionManager);
+	const text = "export const a = 1;\n";
+	const command = `cat > a.ts <<'EOF'\n${text}EOF`;
+	const event = { toolName: "bash", toolCallId: "1", input: { command } };
+	expect(await session.call(event)).toBeUndefined();
+	execute(cwd, ["bash", "-c", command]);
+	expect(await session.result(event)).toBeUndefined();
+	expect(await readFile(join(cwd, "a.ts"), "utf8")).toBe(text);
+	expect(session.warnings).toEqual([]);
+}));
+
+test("a background Bash code write is allowed without a kickoff entry", async () => inRepository(async cwd => {
+	const session = toolSession(cwd, "main", { getBranch: () => [] });
+	const input = { command: "printf x > a.ts", async: true };
+	expect(await session.call({ toolName: "bash", toolCallId: "1", input })).toBeUndefined();
 }));
 
 test.each(["eval", "lsp", "resolve"])("%s restores local changes instead of the committed file", async toolName => inRepository(async cwd => {
