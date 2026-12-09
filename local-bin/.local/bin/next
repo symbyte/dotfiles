@@ -37,8 +37,8 @@ The ticket is claimed when it is in Ready for Assignment (assigned to you and mo
 to Assigned), then opened with `dev --herdr`: its ENG worktree (WT/eng-1234-...)
 when one exists, else its existing eng-1234... branch, else a new
 eng-1234-<title> branch from origin/main. The Herdr workspace is labeled with the
-worktree name, rooted in it, and runs the one-shot skill. The Zellij session is
-still created but does not start one-shot.
+worktree name, rooted in it, and runs the kickoff skill, which continues as
+one-shot or brief. The Zellij session is still created but does not start kickoff.
 
   -n, --dry-run  Print the pick, the claim, and the dev command without running them
   -h, --help     Show this help

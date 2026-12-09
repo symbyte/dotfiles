@@ -29,7 +29,9 @@ Fails when a session named NAME or the directory WT/NAME exists without that wor
 
 For a ticket worktree (eng-1234-...), a new Zellij session's OMP pane starts the
 brief skill on ENG-1234 by default. With --herdr, a new ticket session opens a
-Herdr workspace named after the worktree and starts one-shot there instead.
+Herdr workspace named after the worktree and starts the kickoff skill there
+instead. Kickoff continues as one-shot for a simple, clear ticket, else runs
+brief.
 Works inside Zellij by switching sessions.
 USAGE
         exit 0
@@ -93,8 +95,8 @@ open_session() {
             pane="$(herdr workspace create --cwd "$dir" --label "$name" --focus |
                 jq -er '.result.root_pane.pane_id')" \
                 || fail "Herdr workspace $name was not created; kept worktree $dir and Zellij session $name"
-            herdr pane run "$pane" "omp '/skill:one-shot $ticket'" >/dev/null \
-                || fail "could not start one-shot; kept Herdr workspace $name, worktree $dir, and Zellij session $name"
+            herdr pane run "$pane" "omp '/skill:kickoff $ticket'" >/dev/null \
+                || fail "could not start kickoff; kept Herdr workspace $name, worktree $dir, and Zellij session $name"
         fi
     fi
 
