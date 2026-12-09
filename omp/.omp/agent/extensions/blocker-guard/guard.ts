@@ -3,13 +3,12 @@ import type { TodoBackendChange, TodoBackendDefinition } from "@oh-my-pi/pi-codi
 import type { SessionEntry } from "@oh-my-pi/pi-coding-agent/session/session-entries";
 import { type } from "@oh-my-pi/omptype";
 import { isRecord, sanitizeText } from "@oh-my-pi/pi-utils";
+import { judgeWithRetry, type Judge as ModelJudge, type JudgeResult as ModelJudgeResult } from "../../model-judge/judge";
 
 type Evidence = { question: string; messages: string[] };
 export type JudgeVerdict = "ANSWERED" | "NOT_ANSWERED" | "DISMISSED";
-type CheckFailed = { kind: "check_failed"; reason: string; retry: "none" | "same-model" | "usage-limit"; model?: string };
-export type JudgeResult = { kind: "verdict"; verdict: JudgeVerdict; model: string } | CheckFailed;
-type JudgeBudget = { deadlineAt: number; reportModel(model: string): void };
-export type Judge = (evidence: Evidence, signal: AbortSignal, budget: JudgeBudget) => Promise<JudgeResult>;
+export type JudgeResult = ModelJudgeResult<JudgeVerdict>;
+export type Judge = ModelJudge<Evidence, JudgeVerdict>;
 
 const prefix = "🔴 Blocker for Steven:";
 const blockerWord = /(?<![\p{L}\p{M}\p{N}\p{Pc}])blockers?(?![\p{L}\p{M}\p{N}\p{Pc}])/iu;
@@ -97,22 +96,6 @@ function operatorText(entry: SessionEntry) {
 	if (message.role !== "user" || message.synthetic || message.attribution === "agent") return;
 	const { content } = message;
 	return (Array.isArray(content) ? content.flatMap(part => part.type === "text" ? [part.text] : []).join("\n") : content).trim();
-}
-
-async function judgeOnce(judge: Judge, evidence: Evidence, signal: AbortSignal, budget: JudgeBudget): Promise<JudgeResult> {
-	try {
-		return await judge(evidence, signal, budget);
-	} catch (error) {
-		return { kind: "check_failed", reason: error instanceof Error ? error.message : String(error), retry: "same-model" };
-	}
-}
-
-async function judgeWithRetry(judge: Judge, evidence: Evidence, signal: AbortSignal, budget: JudgeBudget) {
-	const started = performance.now();
-	const result = await judgeOnce(judge, evidence, signal, budget);
-	const finished = performance.now();
-	if (result.kind !== "check_failed" || result.retry !== "same-model" || signal.aborted || budget.deadlineAt - finished <= finished - started) return result;
-	return judgeOnce(judge, evidence, signal, budget);
 }
 
 export function createBlockerBackend(createJudge: (ctx: ExtensionContext) => Judge): TodoBackendDefinition {
