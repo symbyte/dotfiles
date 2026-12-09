@@ -94,6 +94,9 @@
   question is still open or nothing is new, read all of that output. A
   `linear api` query with `first:N`, a date filter or a body slice can drop
   the answer.
+- Before you plan or change code for a ticket, check the state of each pull
+  request under its Attachments: `gh pr view <N> --json state,mergedAt`. If
+  one has merged, tell me what it shipped before you go on.
 - Every comment or message you post to Linear, GitHub or Slack goes out under
   my account, so open it with `🤖 Agent comment (Claude), posted from
   Steven's session;` and end that line with `not reviewed by Steven.` unless I
