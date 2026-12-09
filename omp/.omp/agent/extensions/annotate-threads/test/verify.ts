@@ -250,6 +250,24 @@ export default async function verifyAnnotateThreads(): Promise<void> {
 		await harness(artifacts, tree, { select: choices => choices[1] }).command();
 		assert.equal(tree.getBranch().at(-1)?.id, secondLeaf.id, "switching back keeps follow-up messages");
 
+		await check("selecting the current thread gives next steps without moving the tree", async () => {
+			const current = harness(artifacts, tree, { select: choices => choices[1] });
+			const branch = tree.getBranch();
+			await current.pressShortcut("alt+shift+a");
+			assert.deepEqual(tree.getBranch(), branch, "selecting the current thread keeps its follow-up messages");
+			assert.deepEqual(current.notices, [[
+				"You are in thread 2 of 2. Reply here to continue, or run /annotate-threads done to conclude it.",
+				"info",
+			]]);
+		});
+
+		await check("the menu marks only the current branch's thread", async () => {
+			const current = harness(artifacts, tree);
+			await current.command();
+			assert.match(current.menus[0]?.[0] ?? "", /^1\. \[done\] Use a shared cache$/);
+			assert.match(current.menus[0]?.[1] ?? "", /^2\. \[open, current\] \(the whole reply\)$/);
+		});
+
 		const completeSecond = harness(artifacts, tree, {
 			edit: draft => draft.startsWith("Draft from") ? "Rollback restores the previous version." : undefined,
 		});
@@ -316,7 +334,7 @@ export default async function verifyAnnotateThreads(): Promise<void> {
 			assert.deepEqual(branch.slice(-4).map(entry => entry.type), ["custom_message", "compaction", "message", "message"]);
 			const finish = harness(dir, tree, { edit: draft => draft, promptMetadata: true });
 			await finish.command();
-			assert.match(finish.menus[0]?.[0] ?? "", /\[open\]/);
+			assert.match(finish.menus[0]?.[0] ?? "", /\[open, current\]/);
 			await finish.command("done");
 			assert.match(text(tree.getBranch().at(-2)), /^Conclusions from 1 annotation threads/);
 			assert.ok(!tree.getBranch().some(entry => entry.id === branch.at(-2)?.id || entry.type === "branch_summary"));

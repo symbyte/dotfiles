@@ -227,7 +227,10 @@ async function runCommand(ctx: ExtensionCommandContext, send: SendPrompt, path: 
 		await ctx.waitForIdle();
 		if (!inMainView()) return;
 		const previous = await rememberThread(path, run, ctx.sessionManager.getBranch());
-		if (previous === index) return;
+		if (previous === index) {
+			ctx.ui.notify(`You are in thread ${index + 1} of ${run.threads.length}. Reply here to continue, or run /annotate-threads done to conclude it.`, "info");
+			return;
+		}
 		const thread = run.threads[index]!;
 		if (thread.status !== "pending") {
 			const target = ctx.sessionManager.getEntry(thread.leafId);
@@ -343,9 +346,10 @@ async function runCommand(ctx: ExtensionCommandContext, send: SendPrompt, path: 
 		return;
 	}
 
-	const labels = run.threads.map((thread, index) => {
+	const labels = run.threads.map((thread, threadIndex) => {
 		const quote = sanitizeText(thread.quote ?? wholeReply).replace(/\s+/g, " ").trim();
-		return `${index + 1}. [${thread.status}] ${truncate(quote || "(blank line)", 55)}`;
+		const status = threadIndex === index ? `${thread.status}, current` : thread.status;
+		return `${threadIndex + 1}. [${status}] ${truncate(quote || "(blank line)", 55)}`;
 	});
 	const menu = [...labels];
 	if (run.threads.every(thread => thread.status === "done")) menu.push(sendConclusionsLabel);
