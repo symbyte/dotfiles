@@ -57,7 +57,9 @@ Use Alt+Shift+A or `/annotate-threads` to add notes to the latest assistant repl
 
 The thread view shows the quote, note, and recorded exchanges. Each recorded exchange shows only the final answer, not tool activity or intermediate text. A done thread also shows its saved conclusion. Older runs start with an empty log; the extension does not copy prior messages from the branch.
 
-Press `r` to enter a thread reply. The reply and streamed answer appear in the thread view. The view shows `working…` while the agent uses tools, without showing tool calls or results. You cannot start another reply until the turn ends. Messages sent from the normal composer never enter the thread log. A reply reopens a done thread and keeps its previous conclusion until you save a new one.
+Press `r` to open the reply field at the bottom of the thread view. Press Shift+Enter for a new line. Press Enter to send a non-empty reply or Escape to discard the draft. PageUp and PageDown still scroll the log while you edit.
+
+The reply and streamed answer appear in the same view, which stays open after the answer. The view shows `working…` during tool use, without tool calls or results. You cannot start another reply until the turn ends. Messages from the normal composer never enter the thread log. A reply reopens a done thread and keeps its previous conclusion until you save a new one.
 
 Use Up, Down, PageUp, PageDown, Home or End to scroll. The view follows the newest text until you scroll up. Press End to follow new text again. Press Escape or Enter to close the view. This does not stop the turn or prevent the final answer from entering the log. Use OMP's normal stop key from the main view to stop it.
 

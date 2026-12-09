@@ -24,9 +24,12 @@ type Event = AgentViewChangedEvent
 	| { type: "message_update"; message: Message; assistantMessageEvent: { type: "text_delta"; delta: string } };
 type EventHandler = (event: Event, ctx: Context) => void | Promise<void>;
 type Entry = EntryData & { id: string; parentId: string | null };
-type StreamView = {
+type HistoryView = {
 	screen(): string | undefined;
 	press(key: string): void;
+	waitFor(expected: RegExp | "closed"): Promise<string>;
+};
+type StreamView = Pick<HistoryView, "screen" | "press"> & {
 	update(text: string, delta?: string): Promise<void>;
 };
 type Scenario = {
@@ -38,8 +41,7 @@ type Scenario = {
 	recordUsage?: boolean;
 	promptMetadata?: boolean;
 	beforeReply?: () => Promise<void>;
-	reply?: (title: string) => string | undefined;
-	viewKey?: (index: number) => string;
+	view?: (view: HistoryView) => void | Promise<void>;
 	respond?: (prompt: string) => Message[];
 	stream?: (event: { type: "message_start" | "message_end"; message: Message }, view: StreamView) => Promise<void>;
 	rows?: number;
@@ -50,6 +52,14 @@ const notes: AnnotationTextResult["annotations"] = [
 	{ quote: "Use a shared cache", line: 1, note: "Who owns invalidation?" },
 	{ note: "Explain how the plan rolls back." },
 ];
+
+async function replyIn(view: HistoryView, question: string) {
+	view.press("r");
+	assert.match(view.screen() ?? "", /Reply to thread \d+/, "r shows the reply field in the same view");
+	for (const key of question) view.press(key);
+	view.press("\r");
+	return view.waitFor(/r reply · Esc close/);
+}
 
 function text(entry: Entry | undefined) {
 	const block = entry?.type === "message" ? entry.message.content[0] : undefined;
@@ -108,8 +118,11 @@ function harness(artifacts: string, tree = session(), scenario: Scenario = {}) {
 	const menus: string[][] = [];
 	const moves: string[] = [];
 	const views: { leafId: string | null; screen: string; overlay: boolean | undefined }[] = [];
+	const viewErrors: unknown[] = [];
+	let viewCount = 0;
+	let composerText = "Keep this main composer draft.";
 	const handlers = new Map<Event["type"], EventHandler>();
-	let visible: { screen: string; press(key: string): void } | undefined;
+	let visible: HistoryView | undefined;
 	const emit = async (event: Event) => { await handlers.get(event.type)?.(event, ctx as Context); };
 	async function navigate(id: string, options?: { summarize?: boolean }) {
 		if (scenario.cancelNavigation) return { cancelled: true };
@@ -140,7 +153,7 @@ function harness(artifacts: string, tree = session(), scenario: Scenario = {}) {
 			for (const [index, answer] of answers.entries()) {
 				const message = { ...answer, timestamp: index + 1 };
 				const driver: StreamView = {
-					screen: () => visible?.screen,
+					screen: () => visible?.screen(),
 					press: key => visible?.press(key),
 					update: (text, delta = text) => emit({
 						type: "message_update", message: { ...message, content: [{ type: "text", text }] },
@@ -181,39 +194,77 @@ function harness(artifacts: string, tree = session(), scenario: Scenario = {}) {
 		ui: {
 			notify: (...notice: Parameters<Context["ui"]["notify"]>) => notices.push(notice),
 			custom: async (
-				factory: (...args: Parameters<Parameters<Context["ui"]["custom"]>[0]>) => { render(width: number): string[]; handleInput(data: string): void },
+				factory: (...args: Parameters<Parameters<Context["ui"]["custom"]>[0]>) => {
+					render(width: number): string[]; handleInput(data: string): void; dispose?(): void;
+				},
 				options?: Parameters<Context["ui"]["custom"]>[1],
 			) => {
+				viewCount++;
 				const result = Promise.withResolvers<unknown>();
 				let closed = false;
 				let ready = false;
-				const frame = { screen: "", press(key: string) { if (!closed) view.handleInput(key); render(); } };
+				let screen = "";
+				let driving: Promise<void> | undefined;
+				let onFrame: (() => void) | undefined;
+				const frame: HistoryView = {
+					screen: () => closed ? undefined : screen,
+					press(key) { if (!closed) view.handleInput(key); render(); },
+					async waitFor(expected) {
+						const matches = () => expected === "closed" ? closed : !closed && expected.test(screen);
+						if (matches()) return screen;
+						const { promise, resolve, reject } = Promise.withResolvers<string>();
+						const timer = setTimeout(() => reject(new Error(`No view frame matched ${expected}:\n${frame.screen()}`)), 1000);
+						onFrame = () => { if (matches()) resolve(screen); };
+						try {
+							return await promise;
+						} finally {
+							clearTimeout(timer);
+							onFrame = undefined;
+						}
+					},
+				};
 				function render() {
 					if (closed) return;
-					frame.screen = view.render(100).map(row => Bun.stripANSI(row).trimEnd()).join("\n");
-					if (ready || frame.screen.includes("running · Esc close view")) return;
+					screen = view.render(100).map(row => Bun.stripANSI(row).trimEnd()).join("\n");
+					onFrame?.();
+					if (ready || screen.includes("running · Esc close view")) return;
 					ready = true;
-					views.push({ leafId: tree.getLeafId(), screen: frame.screen, overlay: options?.overlay });
-					frame.press(scenario.viewKey?.(views.length) ?? "\x1b");
-					if (!closed) frame.press("\x1b");
+					views.push({ leafId: tree.getLeafId(), screen, overlay: options?.overlay });
+					if (!scenario.view || viewCount > 1) frame.press("\x1b");
+					else driving = Promise.resolve().then(async () => {
+						try {
+							await scenario.view!(frame);
+						} catch (error) {
+							viewErrors.push(error);
+						} finally {
+							frame.press("\x1b");
+							frame.press("\x1b");
+						}
+					});
 				}
 				const ui = { size: () => ({ columns: 100, rows: scenario.rows ?? 80 }), requestRender: render, suspend: async <T>(run: () => T) => run() };
 				const view = factory(ui, currentTheme(), new KeybindingsManager(), value => {
 					closed = true;
+					view.dispose?.();
+					onFrame?.();
 					visible = undefined;
 					result.resolve(value);
 				});
 				visible = frame;
 				render();
-				return result.promise;
+				const value = await result.promise;
+				await driving;
+				return value;
 			},
 			select: async (_title: string, choices: string[]) => {
 				menus.push(choices);
 				return scenario.select?.(choices);
 			},
+			getEditorText: () => composerText,
+			setEditorText: (text: string) => { composerText = text; },
 			input: async (title: string) => {
 				replyTitles.push(title);
-				return scenario.reply?.(title);
+				return undefined;
 			},
 			editor: async (_title: string, draft: string) => {
 				drafts.push(draft);
@@ -223,10 +274,11 @@ function harness(artifacts: string, tree = session(), scenario: Scenario = {}) {
 		},
 	};
 	return {
-		command(args = "") {
+		async command(args = "") {
 			const command = commands.get("annotate-threads");
 			assert.ok(command, "/annotate-threads must be available");
-			return command.handler(args, ctx as Context);
+			await command.handler(args, ctx as Context);
+			if (viewErrors.length) throw viewErrors[0];
 		},
 		pressShortcut(key: string) {
 			const shortcut = shortcuts.get(key);
@@ -242,6 +294,8 @@ function harness(artifacts: string, tree = session(), scenario: Scenario = {}) {
 			}
 		},
 		navigate,
+		viewCount: () => viewCount,
+		composerText: () => composerText,
 		sent, drafts, menus, notices, moves, views, replyTitles, sidePrompts,
 	};
 }
@@ -337,7 +391,7 @@ export default async function verifyAnnotateThreads(): Promise<void> {
 			assert.ok(quote.length > 1);
 		});
 
-		await check("r replies from the saved branch and opens the updated log, not the composer history", async () => {
+		await check("r replies from the saved branch and updates the same log, not the composer history", async () => {
 			const dir = join(root, "thread-reply");
 			const tree = session();
 			const question = "How do we check the rollback?";
@@ -346,14 +400,17 @@ export default async function verifyAnnotateThreads(): Promise<void> {
 			await start.composer("Branch-only question", "Branch-only answer");
 			const threadLeaf = tree.getLeafId();
 			await start.navigate(tree.anchor.id);
+			let final: string | undefined;
 			const reply = harness(dir, tree, {
 				select: choices => choices[0],
-				viewKey: index => index === 1 ? "r" : "\x1b",
-				reply: () => question,
+				async view(view) { final = await replyIn(view, question); },
 				respond: () => toolTurn(question),
 			});
 			await reply.command();
-			assert.deepEqual(reply.replyTitles, ["Reply to thread 1"]);
+			assert.deepEqual(reply.replyTitles, [], "the main composer input must not open");
+			assert.deepEqual(reply.drafts, [], "the main composer editor must not open");
+			assert.equal(reply.composerText(), "Keep this main composer draft.");
+			assert.equal(reply.viewCount(), 1, "the reply must not recreate the custom component");
 			await check("an r reply sends the agent the thread context and the question", async () => {
 				assert.deepEqual(reply.sent, [[
 					"Reply in annotation thread 1 of 2 about your reply at the start of this thread.",
@@ -366,7 +423,7 @@ export default async function verifyAnnotateThreads(): Promise<void> {
 			});
 			assert.deepEqual(reply.moves, [threadLeaf]);
 			assert.equal(tree.getBranch().find(entry => text(entry) === reply.sent[0])?.parentId, threadLeaf);
-			const screen = reply.views[1]?.screen ?? "";
+			const screen = final ?? "";
 			await check("the reply view separates the user question from the agent label", async () => {
 				assert.match(screen, /You\nHow do we check the rollback\?\n\nAgent\nFinal decision for How do we check the rollback\?\nUse the previous version\./);
 			});
@@ -388,10 +445,10 @@ export default async function verifyAnnotateThreads(): Promise<void> {
 			const tree = session();
 			await harness(dir, tree, { open: async () => feedback() }).command();
 			const frames = new Map<string, string>();
+			let final: string | undefined;
 			const reply = harness(dir, tree, {
 				select: choices => choices[0],
-				viewKey: index => index === 1 ? "r" : "\x1b",
-				reply: () => "Show the rollback.",
+				async view(view) { final = await replyIn(view, "Show the rollback."); },
 				respond: () => toolTurn("Show the rollback."),
 				async stream({ type, message }, view) {
 					if (type === "message_start" && message.stopReason === "toolUse") {
@@ -413,17 +470,17 @@ export default async function verifyAnnotateThreads(): Promise<void> {
 			assert.match(streamed, /You\nShow the rollback\.\n\nAgent · running\nI will check the\n/);
 			assert.match(streamed, /running · Esc close view \(the turn keeps running\)/);
 			assert.equal(frames.get("after r"), streamed);
-			assert.deepEqual(reply.replyTitles, ["Reply to thread 1"]);
+			assert.deepEqual(reply.replyTitles, []);
+			assert.equal(reply.viewCount(), 1, "streaming and the final answer use the original component");
 			const tool = frames.get("tool") ?? "";
 			assert.match(tool, /I will check the rollback steps\.\nworking…/);
 			assert.doesNotMatch(tool, /\bread\b|verify-read|runbook\.md|Reading rollback steps|Tool output/);
 			const continuation = frames.get("continuation") ?? "";
 			assert.match(continuation, /Agent · running\n[\s\S]*The answer is/);
 			assert.doesNotMatch(continuation, /working…/);
-			const final = reply.views[1]?.screen ?? "";
-			assert.match(final, /You\nShow the rollback\.\n\nAgent\nFinal decision for Show the rollback\.\nUse the previous version\./);
-			assert.match(final, /r reply · Esc close/);
-			assert.doesNotMatch(final, /I will check|The answer is|working…|Agent · running/);
+			assert.match(final ?? "", /You\nShow the rollback\.\n\nAgent\nFinal decision for Show the rollback\.\nUse the previous version\./);
+			assert.match(final ?? "", /r reply · Esc close/);
+			assert.doesNotMatch(final ?? "", /I will check|The answer is|working…|Agent · running/);
 		});
 
 		await check("Esc closes a live reply without discarding the final recorded turn", async () => {
@@ -434,8 +491,14 @@ export default async function verifyAnnotateThreads(): Promise<void> {
 			let afterClose: string | undefined;
 			const reply = harness(dir, tree, {
 				select: choices => choices[0],
-				viewKey: index => index === 1 ? "r" : "\x1b",
-				reply: () => "Keep this reply.",
+				async view(view) {
+					view.press("r");
+					assert.match(view.screen() ?? "", /Reply to thread 1/);
+					for (const key of "Keep this reply.") view.press(key);
+					view.press("\r");
+					await view.waitFor(/Agent · running\n/);
+					await view.waitFor("closed");
+				},
 				respond: () => [{ role: "assistant", content: [{ type: "text", text: "Recorded after close." }] }],
 				async stream({ type }, view) {
 					if (type !== "message_start") return;
@@ -449,7 +512,7 @@ export default async function verifyAnnotateThreads(): Promise<void> {
 			await reply.command();
 			assert.match(beforeClose ?? "", /Agent · running\nStill working/);
 			assert.equal(afterClose, undefined);
-			assert.equal(reply.views.length, 1, "the closed view must not reopen after the answer");
+			assert.equal(reply.viewCount(), 1, "the closed view must not reopen after the answer");
 			assert.deepEqual((await readState(dir)).threads[0].log.at(-1), {
 				kind: "reply", question: "Keep this reply.", answer: "Recorded after close.", status: "complete",
 			});
@@ -516,21 +579,78 @@ export default async function verifyAnnotateThreads(): Promise<void> {
 			}]);
 		});
 
-		for (const [name, reply] of [["cancel", undefined], ["blank", "  "]] as const) {
-			await check(`a ${name} reply returns to the same view without sending`, async () => {
-				const dir = join(root, `reply-${name}`);
-				const run = harness(dir, session(), {
-					open: async () => feedback(),
-					viewKey: index => index === 1 ? "r" : "\x1b",
-					reply: () => reply,
-				});
-				await run.command();
-				assert.deepEqual(run.replyTitles, ["Reply to thread 1"]);
-				assert.equal(run.sent.length, 1, "only the initial thread prompt is sent");
-				assert.equal(run.views.length, 2);
-				assert.equal(run.views[0]?.screen, run.views[1]?.screen);
+		await check("blank Enter leaves the inline draft open, and Esc cancels only the draft", async () => {
+			const run = harness(join(root, "cancel-inline-reply"), session(), {
+				open: async () => feedback(),
+				view(view) {
+					const initial = view.screen();
+					view.press("r");
+					assert.match(view.screen() ?? "", /Reply to thread 1/);
+					view.press("\r");
+					assert.match(view.screen() ?? "", /Reply to thread 1/, "empty Enter must leave the field open");
+					view.press(" ");
+					view.press("\r");
+					assert.match(view.screen() ?? "", /Reply to thread 1/, "whitespace must not submit or close");
+					for (const key of "discard this reply") view.press(key);
+					assert.match(view.screen() ?? "", /discard this reply/);
+					view.press("\x1b");
+					assert.equal(view.screen(), initial, "Esc restores the view without the draft");
+					view.press("r");
+					assert.match(view.screen() ?? "", /Reply to thread 1/);
+					assert.doesNotMatch(view.screen() ?? "", /discard this reply/);
+					view.press("\x1b");
+					view.press("\x1b");
+					assert.equal(view.screen(), undefined, "Esc outside the draft closes the view");
+				},
 			});
-		}
+			await run.command();
+			assert.deepEqual(run.replyTitles, []);
+			assert.deepEqual(run.drafts, []);
+			assert.equal(run.composerText(), "Keep this main composer draft.");
+			assert.equal(run.sent.length, 1, "only the initial thread prompt is sent");
+			assert.equal(run.viewCount(), 1);
+		});
+
+		await check("the inline editor keeps the draft while PageUp and PageDown scroll the log", async () => {
+			const paragraphs = (count: number) => Array.from({ length: count }, (_, index) => `Log line ${index + 1}.`).join("\n\n");
+			const run = harness(join(root, "scroll-with-draft"), session(), {
+				rows: 14,
+				open: async () => feedback(),
+				respond: () => [{ role: "assistant", content: [{ type: "text", text: paragraphs(25) }] }],
+				view(view) {
+					view.press("r");
+					for (const key of "retain reply") view.press(key);
+					assert.match(view.screen() ?? "", /Log line 25\.[\s\S]*retain reply/);
+					view.press("\x1b[5~");
+					assert.doesNotMatch(view.screen() ?? "", /Log line 25\./);
+					assert.match(view.screen() ?? "", /Log line 2\d?\.[\s\S]*retain reply/);
+					view.press("\x1b[6~");
+					assert.match(view.screen() ?? "", /Log line 25\.[\s\S]*retain reply/);
+				},
+			});
+			await run.command();
+		});
+
+		await check("the inline editor supports cursor movement, paste and Shift+Enter", async () => {
+			const run = harness(join(root, "multiline-reply"), session(), {
+				open: async () => feedback(),
+				async view(view) {
+					view.press("r");
+					for (const key of "Cach?") view.press(key);
+					view.press("\x1b[D");
+					view.press("e");
+					view.press("\x1b[C");
+					view.press("\x1b[13;2u");
+					view.press("\x1b[200~Then restore the backup.\x1b[201~");
+					assert.match(view.screen() ?? "", /Cache\?[^\n]*\n[^\n]*Then restore the backup\./);
+					view.press("\r");
+					await view.waitFor(/r reply · Esc close/);
+				},
+			});
+			await run.command();
+			assert.match(run.sent[1] ?? "", /Cache\?\nThen restore the backup\.$/);
+			assert.equal(run.viewCount(), 1);
+		});
 
 		await check("a reply to a legacy done thread reopens it and saves the previous conclusion", async () => {
 			const dir = join(root, "legacy-done");
@@ -543,16 +663,17 @@ export default async function verifyAnnotateThreads(): Promise<void> {
 				anchorId: tree.anchor.id,
 				threads: [{ ...notes[0], status: "done", firstId: first.id, leafId: leaf.id, conclusion: "Previous conclusion" }],
 			}));
+			let final: string | undefined;
 			const reply = harness(dir, tree, {
-				select: choices => choices[0], viewKey: index => index === 1 ? "r" : "\x1b",
-				reply: () => notes[0]!.note,
+				select: choices => choices[0],
+				async view(view) { final = await replyIn(view, notes[0]!.note); },
 				respond: () => [{ role: "assistant", content: [{ type: "text", text: "Answer to: Who owns invalidation?" }] }],
 			});
 			await reply.command();
 			assert.match(reply.views[0]?.screen ?? "", /Thread 1 of 1 · done[\s\S]*No thread messages recorded yet\.[\s\S]*Previous conclusion[\s\S]*r reply to reopen · Esc close/);
 			assert.doesNotMatch(reply.views[0]?.screen ?? "", /Legacy question|Legacy answer/);
-			assert.match(reply.views[1]?.screen ?? "", /Thread 1 of 1 · open[\s\S]*You\nWho owns invalidation\?\n\nAgent\nAnswer to: Who owns invalidation\?/);
-			assert.doesNotMatch(reply.views[1]?.screen ?? "", /Previous conclusion/);
+			assert.match(final ?? "", /Thread 1 of 1 · open[\s\S]*You\nWho owns invalidation\?\n\nAgent\nAnswer to: Who owns invalidation\?/);
+			assert.doesNotMatch(final ?? "", /Previous conclusion/);
 			assert.equal((await readState(dir)).threads[0].conclusion, "Previous conclusion");
 			const finish = harness(dir, tree, { edit: draft => draft.startsWith("Draft from") ? "Updated conclusion" : undefined });
 			await finish.command("done");
