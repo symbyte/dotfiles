@@ -111,3 +111,11 @@ bun test "$HOME/.omp/agent/extensions/delta-diffs/test/cache.test.ts"
 ```
 
 The split and shortcut check prints `Annotation shortcut and conversation split verification passed.` The host reports a failed session check as `extension_error`.
+
+To test the terminal display in a separate OMP instance with an empty `PI_CODING_AGENT_DIR`, set `OMP_SKIP_SETUP=1`. Without it, OMP opens its first-run setup wizard. A key sent to the wizard can start a provider login and open the OpenAI sign-in page in your browser.
+
+```sh
+directory=$(mktemp -d)
+env OMP_SKIP_SETUP=1 PI_CODING_AGENT_DIR="$directory" omp --no-extensions \
+  -e "$HOME/.omp/agent/extensions/annotate-threads/index.ts" --offline
+```
