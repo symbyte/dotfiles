@@ -46,6 +46,20 @@ The extension wraps the terminal painters for built-in tool cards, Markdown and 
 
 The local review excludes uncommitted changes. If its patch exceeds 50,000 characters or 20 reviewable files, OMP shows a notice instead of opening the overlay. Open a pull request or annotate a smaller patch. Pull requests use OMP's native pull-request source, not the local supplied patch.
 
+## Annotation threads
+
+`annotate-threads/index.ts` adds `/annotate-threads`. It opens the standard annotation overlay on the latest assistant reply in a saved session. Each note, including a whole-reply note, starts its own branch from that reply. Discuss the note with the main model. Keep changes for the final turn.
+
+| Control | Action |
+| --- | --- |
+| `/annotate-threads` during a run | Start or resume a thread, or abandon the run without removing its branches. |
+| `/annotate-threads done` on a thread | Ask the model to draft a conclusion in a side turn. Edit and save the draft to start the next pending thread. Cancel the editor to leave the thread open. |
+| **Send conclusions** | Review and send all conclusions as one message from the original reply. This choice is available after every thread is done. |
+
+The side turn sends the thread context to the model provider. Nothing appears while the model drafts the conclusion. The editor opens when the draft is ready.
+
+After the last thread, the extension opens the combined conclusion for review. Cancel it to send later from the menu. An active run remains available when you resume the session. Use these commands from the main view.
+
 ## Annotation rendering
 
 `annotate-render/index.ts` changes syntax spans in the terminal annotation overlay. It adds no command.
@@ -77,7 +91,7 @@ Search matches literal text in the displayed body of the current file or message
 Run these checks with the installed OMP 19.4.9 executable and Delta 0.18.2. Re-run them after an upgrade. The host checks load the actual terminal painters or extension APIs without sending a model request.
 
 ```sh
-for check in test/verify.ts annotate-render/test/verify.ts annotate-search/test/verify.ts delta-diffs/test/verify.ts; do
+for check in test/verify.ts annotate-render/test/verify.ts annotate-search/test/verify.ts delta-diffs/test/verify.ts annotate-threads/test/verify.ts; do
   omp --no-extensions --trusted-extension "$HOME/.omp/agent/extensions/$check" \
     --no-session --no-skills --no-rules --no-context-files --no-lsp --no-title --mode rpc </dev/null || exit
 done
