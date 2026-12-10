@@ -110,6 +110,20 @@
   reads such as linear-triage's `First-pass review:`), put the header on the
   line after it.
 
+## Tickets that wait on another ticket
+
+- If a ticket cannot go on until another ticket is done, the other ticket
+  must be on Linear as "blocked by". If it is not, ask me before you add it.
+- Then end the turn and leave the workspace open. Do not start a timer, a
+  background job or a sleep loop to check the blocker: Herdr then shows the
+  workspace as working.
+- `ticket-watch` runs from cron every hour. While a blocker is open, it marks
+  the Herdr workspace `⏸ ENG-NNNN`. When the last blocker closes, it marks
+  it `▶ unblocked` and shows a notification. A blocker closes when its Linear
+  state is completed (merged or later), canceled or duplicate.
+- When I come back to a ticket that waited, read its blockers and all its
+  comments again before you go on.
+
 ## Tours and demos
 
 - "Tour" or "demo" of a feature means a guided session in a browser window I
