@@ -81,7 +81,7 @@ function fallbackTrial(respond: (provider: string) => AssistantMessage | Promise
 	return { ...app, modelCalls: calls, credentialCalls, prompts, requestSignals, get sharedSignal() { return sharedSignal; } };
 }
 
-const astraAccepted = { role: "assistant", content: [{ type: "text", text: "ANSWERED" }], stopReason: "stop" } as AssistantMessage;
+const solAccepted = { role: "assistant", content: [{ type: "text", text: "ANSWERED" }], stopReason: "stop" } as AssistantMessage;
 
 function harness(branch: SessionEntry[], judge: Judge = async () => verdict("ANSWERED")) {
 	const calls: Parameters<Judge>[0][] = [];
@@ -152,24 +152,24 @@ const cases = {
 		await expectPrefixRefusal(content, { ...remove, op: "init", next: phases(task(content, "in_progress")) });
 	},
 	async fallbackVerdict() {
-		const app = fallbackTrial(provider => provider === "anthropic" ? quotaError : astraAccepted);
-		assert.notEqual((await app.apply(remove))?.block, true, "Astra's verdict permits closure after the confirmed Opus quota error");
+		const app = fallbackTrial(provider => provider === "anthropic" ? quotaError : solAccepted);
+		assert.notEqual((await app.apply(remove))?.block, true, "Sol's verdict permits closure after the confirmed Opus quota error");
 		assert.deepEqual(app.modelCalls, [
 			{ provider: "anthropic", id: "claude-opus-5-5", effort: "low" },
-			{ provider: "openai-codex", id: "gpt-6.2-astra", effort: "low" },
+			{ provider: "openai-codex", id: "gpt-6.2-sol", effort: "low" },
 		]);
 		assert.ok(app.prompts[0], "Opus receives a prompt");
-		assert.equal(app.prompts[1], app.prompts[0], "Astra gets the byte-identical judge prompt");
-		assert.match(app.notices[0]?.[0] ?? "", /GPT-6\.2 Astra.*answered|answered.*GPT-6\.2 Astra/);
+		assert.equal(app.prompts[1], app.prompts[0], "Sol gets the byte-identical judge prompt");
+		assert.match(app.notices[0]?.[0] ?? "", /GPT-6\.2 Sol.*answered|answered.*GPT-6\.2 Sol/);
 	},
 	async fallbackRefusalVerdict() {
 		const app = fallbackTrial(provider => provider === "anthropic" ? quotaError : {
-			...astraAccepted, content: [{ type: "text", text: "NOT_ANSWERED" }],
+			...solAccepted, content: [{ type: "text", text: "NOT_ANSWERED" }],
 		});
 		const result = await app.apply(remove);
 		assert.equal(result?.block, true);
-		assert.match(result?.reason ?? "", /GPT-6\.2 Astra.*still unanswered/);
-		assert.match(app.notices[0]?.[0] ?? "", /GPT-6\.2 Astra.*still unanswered/);
+		assert.match(result?.reason ?? "", /GPT-6\.2 Sol.*still unanswered/);
+		assert.match(app.notices[0]?.[0] ?? "", /GPT-6\.2 Sol.*still unanswered/);
 	},
 	async fallbackQuotaMetadata() {
 		const withRetryAfter = quotaMessage.replace("retry-after-ms=4819000", "retry-after-ms=1529000");
@@ -179,7 +179,7 @@ const cases = {
 			["request ID containing 503", withRequestId],
 			["both", withRetryAfter.replace("req_011Chda6GP9jDyZiu6nnWEq3", "req_011Chda6GP9jD503nnWEq3")],
 		]) {
-			const app = fallbackTrial(provider => provider === "anthropic" ? { ...quotaError, errorMessage } : astraAccepted);
+			const app = fallbackTrial(provider => provider === "anthropic" ? { ...quotaError, errorMessage } : solAccepted);
 			assert.notEqual((await app.apply(remove))?.block, true, `Quota metadata must not block fallback: ${name}`);
 			assert.deepEqual(app.modelCalls.map(call => call.provider), ["anthropic", "openai-codex"]);
 		}
@@ -191,7 +191,7 @@ const cases = {
 			{ ...quotaError, errorId: 659456, errorMessage: "429 status code (no body)" },
 			{ ...quotaError, errorStatus: 503, errorMessage: `503 {"type":"error","error":{"type":"api_error","message":"Could not load quota information."}}` },
 		]) {
-			const app = fallbackTrial(provider => provider === "anthropic" ? error : astraAccepted);
+			const app = fallbackTrial(provider => provider === "anthropic" ? error : solAccepted);
 			const result = await app.apply(remove);
 			assert.equal(result?.block, true);
 			assert.ok(app.modelCalls.length > 0 && app.modelCalls.every(call => call.provider === "anthropic"), "A non-quota Opus failure must not call GPT");
@@ -199,27 +199,27 @@ const cases = {
 		}
 	},
 	async fallbackBudget() {
-		const app = fallbackTrial(provider => provider === "anthropic" ? quotaError : astraAccepted, { beforeFallback: 3_500 });
+		const app = fallbackTrial(provider => provider === "anthropic" ? quotaError : solAccepted, { beforeFallback: 3_500 });
 		const result = await app.apply(remove);
 		assert.equal(result?.block, true);
 		assert.deepEqual(app.modelCalls.map(call => call.provider), ["anthropic"], "No GPT request or Opus retry without enough time to fall back");
-		assert.deepEqual(app.credentialCalls, ["anthropic"], "Do not resolve Astra credentials if the fallback cannot fit");
-		assert.match(result?.reason ?? "", /not enough time.*GPT-6\.2 Astra/i);
+		assert.deepEqual(app.credentialCalls, ["anthropic"], "Do not resolve Sol credentials if the fallback cannot fit");
+		assert.match(result?.reason ?? "", /not enough time.*GPT-6\.2 Sol/i);
 	},
 	async fallbackCredentialBudget() {
-		const app = fallbackTrial(provider => provider === "anthropic" ? quotaError : astraAccepted, { afterFallbackCredentials: 3_500 });
+		const app = fallbackTrial(provider => provider === "anthropic" ? quotaError : solAccepted, { afterFallbackCredentials: 3_500 });
 		const result = await app.apply(remove);
-		assert.equal(result?.block, true, "Astra may not start after its credential lookup spends the budget");
+		assert.equal(result?.block, true, "Sol may not start after its credential lookup spends the budget");
 		assert.deepEqual(app.credentialCalls, ["anthropic", "openai-codex"]);
 		assert.deepEqual(app.modelCalls.map(call => call.provider), ["anthropic"]);
-		assert.match(result?.reason ?? "", /not enough time.*GPT-6\.2 Astra/i);
+		assert.match(result?.reason ?? "", /not enough time.*GPT-6\.2 Sol/i);
 	},
 	async fallbackFailed() {
-		const app = fallbackTrial(provider => provider === "anthropic" ? quotaError : { ...astraAccepted, content: [], stopReason: "error", errorStatus: 503, errorMessage: "Fallback provider unavailable" });
+		const app = fallbackTrial(provider => provider === "anthropic" ? quotaError : { ...solAccepted, content: [], stopReason: "error", errorStatus: 503, errorMessage: "Fallback provider unavailable" });
 		const result = await app.apply(remove);
 		assert.equal(result?.block, true);
 		assert.deepEqual(app.modelCalls.map(call => call.provider), ["anthropic", "openai-codex"], "A failed fallback must not retry the model chain");
-		assert.match(result?.reason ?? "", /GPT-6\.2 Astra.*Fallback provider unavailable/);
+		assert.match(result?.reason ?? "", /GPT-6\.2 Sol.*Fallback provider unavailable/);
 	},
 	async closures() {
 		const closes = [
@@ -392,10 +392,10 @@ const cases = {
 			assert.notEqual(result, "watchdog", "The guard must refuse before the eight-second watchdog");
 			if (result === "watchdog") return;
 			assert.equal(result?.block, true);
-			assert.match(result?.reason ?? "", /check failed.*GPT-6\.2 Astra.*timed out/i);
+			assert.match(result?.reason ?? "", /check failed.*GPT-6\.2 Sol.*timed out/i);
 			assert.equal(app.sharedSignal?.aborted, true, "The shared deadline cancels the judge");
 			assert.deepEqual(app.modelCalls.map(call => call.provider), ["anthropic", "openai-codex"]);
-			assert.equal(app.requestSignals[1]?.aborted, true, "The shared deadline cancels the Astra request");
+			assert.equal(app.requestSignals[1]?.aborted, true, "The shared deadline cancels the Sol request");
 			assert.equal(app.calls.length, 1);
 		} finally {
 			clearTimeout(timer);

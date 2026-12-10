@@ -8,8 +8,8 @@ type JudgeBudget = { deadlineAt: number; reportModel(model: string): void };
 export type Judge<Evidence, Verdict extends string> = (evidence: Evidence, signal: AbortSignal, budget: JudgeBudget) => Promise<JudgeResult<Verdict>>;
 
 const opus = { provider: "anthropic", id: "claude-opus-5-5", label: "Opus 5.5" } as const;
-const astra = { provider: "openai-codex", id: "gpt-6.2-astra", label: "GPT-6.2 Astra" } as const;
-type JudgeModel = typeof opus | typeof astra;
+const sol = { provider: "openai-codex", id: "gpt-6.2-sol", label: "GPT-6.2 Sol" } as const;
+type JudgeModel = typeof opus | typeof sol;
 type JudgeCredentials = { kind: "ready"; model: Model<Api>; apiKey: string } | JudgeFailure;
 const minimumFallbackMs = 4_000;
 const providerErrorBody = type({ error: { message: "string" } });
@@ -41,8 +41,8 @@ function modelJudge<Verdict extends string>(ctx: ExtensionContext, route: JudgeM
 		const auth = await (credentials ??= judgeCredentials(ctx, route, signal));
 		if (signal.aborted) return { kind: "check_failed", reason: "The judge request was cancelled", retry: "none", model: route.label };
 		if (auth.kind === "check_failed") return auth;
-		if (route === astra && budget.deadlineAt - performance.now() < minimumFallbackMs) {
-			return { kind: "check_failed", reason: `Not enough time remains for ${astra.label}`, retry: "none", model: route.label };
+		if (route === sol && budget.deadlineAt - performance.now() < minimumFallbackMs) {
+			return { kind: "check_failed", reason: `Not enough time remains for ${sol.label}`, retry: "none", model: route.label };
 		}
 		const prompt = `${instructions}\n\n${JSON.stringify(evidence)}`;
 		const retry = new AbortController();
@@ -83,12 +83,12 @@ function modelJudge<Verdict extends string>(ctx: ExtensionContext, route: JudgeM
 
 export function createModelJudge<Verdict extends string>(ctx: ExtensionContext, instructions: string, labels: readonly Verdict[], complete = completeSimple): Judge<object, Verdict> {
 	const primary = modelJudge(ctx, opus, instructions, labels, complete);
-	const fallback = modelJudge(ctx, astra, instructions, labels, complete);
+	const fallback = modelJudge(ctx, sol, instructions, labels, complete);
 	return async (evidence, signal, budget) => {
 		const result = await primary(evidence, signal, budget);
 		if (result.kind !== "check_failed" || result.retry !== "usage-limit" || signal.aborted) return result;
 		if (budget.deadlineAt - performance.now() < minimumFallbackMs) {
-			return { ...result, reason: `Claude reached its usage limit. Not enough time remains for ${astra.label}`, retry: "none" };
+			return { ...result, reason: `Claude reached its usage limit. Not enough time remains for ${sol.label}`, retry: "none" };
 		}
 		const decision = await fallback(evidence, signal, budget);
 		return decision.kind === "check_failed" ? { ...decision, retry: "none" } : decision;
