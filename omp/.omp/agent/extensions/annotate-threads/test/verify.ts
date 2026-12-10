@@ -482,6 +482,68 @@ export default async function verifyAnnotateThreads(): Promise<void> {
 			assert.doesNotMatch(finish.sidePrompts[0] ?? "", /Branch-only|I will check|Reading rollback steps|Tool output|Discuss only this note|Reply in annotation thread|Ignore other work/);
 		});
 
+		await check("a annotates the latest thread answer and sends the notes as one reply in the same thread", async () => {
+			const dir = join(root, "thread-annotation");
+			const answer = "Answer to: Annotation thread 1 of 2 about your reply above.";
+			const block = `> ${answer}\nWhich cache do you mean?\n\nExplain the eviction rule.`;
+			const opened: Parameters<Context["annotations"]["open"]>[0][] = [];
+			let final: string | undefined;
+			const run = harness(dir, session(), {
+				open: async options => {
+					opened.push(options);
+					if (opened.length === 1) return feedback();
+					return {
+						kind: "text", delivered: "none", review: false, text: block,
+						annotations: [{ quote: answer, line: 1, note: "Which cache do you mean?" }, { note: "Explain the eviction rule." }],
+					};
+				},
+				async view(view) {
+					await view.waitFor(/a annotate · r reply · d conclude · Esc close/);
+					view.press("a");
+					final = await view.waitFor(/Agent\nAnswer to: Reply in annotation thread 1[\s\S]*a annotate · r reply/);
+				},
+			});
+			await run.command();
+			assert.deepEqual(opened[1], { source: { kind: "text", text: answer, label: "Thread 1 answer" }, deliver: "none" });
+			assert.equal(run.sent.length, 2, "the notes go to the agent as one message");
+			assert.equal(run.sent[1], [
+				"Reply in annotation thread 1 of 2 about your reply at the start of this thread.",
+				"> Use a shared cache",
+				"Note: Who owns invalidation?",
+				"Answer only about this note. Ignore other work on this branch. Do not change files.",
+				"",
+				block,
+			].join("\n"));
+			assert.match(final ?? "", /You\n[\s\S]*Which cache do you mean\?[\s\S]*Explain the eviction rule\.\n\nAgent\nAnswer to: Reply in annotation thread 1/);
+			assert.deepEqual((await readState(dir)).threads[0].log.map(({ kind, question }: { kind: string; question: string }) => [kind, question]), [
+				["note", "Who owns invalidation?"], ["reply", block],
+			]);
+		});
+
+		await check("a sends nothing when the annotation is dismissed or has no notes", async () => {
+			for (const [name, second] of [
+				["dismissed", undefined],
+				["no notes", { ...feedback([]), text: "" }],
+			] as const) {
+				const dir = join(root, `thread-annotation-${name.replace(" ", "-")}`);
+				let opens = 0;
+				let screen: string | undefined;
+				const run = harness(dir, session(), {
+					open: async () => ++opens === 1 ? feedback() : second,
+					async view(view) {
+						await view.waitFor(/a annotate · r reply/);
+						view.press("a");
+						screen = await view.waitFor(/a annotate · r reply · d conclude · Esc close/);
+					},
+				});
+				await run.command();
+				assert.equal(opens, 2, `${name}: a opens the annotation view`);
+				assert.equal(run.sent.length, 1, `${name}: no reply is sent`);
+				assert.doesNotMatch(screen ?? "", /\nYou\n/, `${name}: the thread shows no reply`);
+				assert.equal((await readState(dir)).threads[0].log.length, 1, `${name}: the log is unchanged`);
+			}
+		});
+
 		await check("a reply streams in the view, hides tools, and leaves only the final answer", async () => {
 			const dir = join(root, "live-reply");
 			const tree = session();

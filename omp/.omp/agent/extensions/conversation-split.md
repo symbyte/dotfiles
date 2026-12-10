@@ -60,6 +60,8 @@ The thread view shows the quote, note, and recorded exchanges. Each recorded exc
 
 Press `r` to open the reply field at the bottom of the thread view. Press Shift+Enter for a new line. Press Enter to send a non-empty reply or Escape to discard the draft. PageUp and PageDown scroll the editor when the text does not fit, or scroll the log otherwise.
 
+Press `a` to annotate the latest agent answer in the thread with the same view as `/annotate`. Add notes to its lines, then choose **Paste annotations into prompt**. The notes go to the agent as one reply in the same thread, as with `r`. If you discard the notes or add none, the thread sends nothing.
+
 The reply and streamed answer appear in the same view, which stays open after the answer. The view shows `working…` during tool use, without tool calls or results. You cannot start another reply until the turn ends. Messages from the normal composer never enter the thread log. A reply reopens a done thread and keeps its previous conclusion until you save a new one.
 
 Use Up, Down, PageUp, PageDown, Home or End to scroll. The view follows the newest text until you scroll up. Press End to follow new text again. Press Escape to close the view. This does not stop the turn or prevent the final answer from entering the log. Use OMP's normal stop key from the main view to stop it.

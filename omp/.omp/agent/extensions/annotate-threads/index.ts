@@ -300,6 +300,29 @@ async function showThreadHistory(
 				history.refresh?.();
 			});
 		}
+		function startAnnotation() {
+			const index = history.index;
+			const thread = history.thread();
+			const answer = thread.status === "pending" ? undefined : thread.log.findLast(turn => turn.answer.trim())?.answer;
+			if (!answer) {
+				history.notice = { text: "This thread has no agent answer to annotate", color: "dim" };
+				return;
+			}
+			history.notice = undefined;
+			action = (async () => {
+				try {
+					const result = await ctx.annotations.open({ source: { kind: "text", text: answer, label: `Thread ${index + 1} answer` }, deliver: "none" });
+					if (result?.kind !== "text" || !result.annotations.length || !result.text.trim() || history.index !== index || !history.close) return;
+					scrollTop = undefined;
+					reply(result.text.trim());
+				} catch (error) {
+					report(ctx, errorText(error), "error", history);
+				} finally {
+					action = undefined;
+					history.refresh?.();
+				}
+			})();
+		}
 
 		if (entry.kind === "conclude") queueMicrotask(() => {
 			if (history.close) startConclusion();
@@ -316,9 +339,9 @@ async function showThreadHistory(
 						: progress === "sending" ? "Sending conclusions…"
 						: review !== undefined ? "Enter send · e edit · Esc back"
 						: running ? "running · Esc close view (the turn keeps running)"
-						: thread.status === "done" ? "r reply to reopen · Esc close"
+						: thread.status === "done" ? "a annotate or r reply to reopen · Esc close"
 						: thread.status === "pending" ? "Esc close"
-						: "r reply · d conclude · Esc close");
+						: "a annotate · r reply · d conclude · Esc close");
 				if (cached && cached.index !== history.index) scrollTop = undefined;
 				const editorFooter = editor && wrap(instructions, width);
 				const reserved = editorFooter ? 1 + editorFooter.length + Number(!!history.notice)
@@ -395,6 +418,9 @@ async function showThreadHistory(
 								reply(text.trim());
 							});
 						}
+						break;
+					case "a":
+						if (!action && !history.running && history.thread().status !== "pending") startAnnotation();
 						break;
 					case "d": startConclusion(); break;
 					default: scrollTop = scrollPosition(key.id, scrollTop, maxScroll, cached?.pageSize ?? 1);
