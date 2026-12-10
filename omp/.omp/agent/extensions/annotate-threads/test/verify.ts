@@ -33,9 +33,10 @@ type StreamView = Pick<HistoryView, "screen" | "press"> & {
 	update(text: string, delta?: string): Promise<void>;
 };
 type Scenario = {
+	mode?: Context["mode"];
 	open?: Context["annotations"]["open"];
 	select?: (choices: string[]) => string | undefined;
-	edit?: (draft: string) => string | undefined;
+	edit?: (draft: string, title: string) => string | undefined;
 	draft?: (prompt: string) => string | Promise<string>;
 	keybindings?: ConstructorParameters<typeof KeybindingsManager>[0];
 	confirm?: boolean;
@@ -44,6 +45,7 @@ type Scenario = {
 	promptMetadata?: boolean;
 	beforeReply?: () => Promise<void>;
 	view?: (view: HistoryView) => void | Promise<void>;
+	nextViews?: Scenario["view"][];
 	respond?: (prompt: string) => Message[];
 	stream?: (event: { type: "message_start" | "message_end"; message: Message }, view: StreamView) => Promise<void>;
 	rows?: number;
@@ -176,7 +178,7 @@ function harness(artifacts: string, tree = session(), scenario: Scenario = {}) {
 	} satisfies Pick<ExtensionAPI, "registerCommand" | "registerShortcut" | "sendUserMessage"> & { on(event: Event["type"], handler: EventHandler): void };
 	register(api as ExtensionAPI);
 	const ctx = {
-		mode: "tui",
+		mode: scenario.mode ?? "tui",
 		hasUI: true,
 		agent: { kind: "main", id: "main", name: "main", depth: 0 },
 		sessionManager: { getArtifactsDir: () => artifacts, getLeafId: tree.getLeafId, getEntry: tree.getEntry, getBranch: tree.getBranch, flush: async () => {} },
@@ -203,7 +205,8 @@ function harness(artifacts: string, tree = session(), scenario: Scenario = {}) {
 				},
 				options?: Parameters<Context["ui"]["custom"]>[1],
 			) => {
-				viewCount++;
+				const viewIndex = viewCount++;
+				const drive = viewIndex === 0 ? scenario.view : scenario.nextViews?.[viewIndex - 1];
 				const result = Promise.withResolvers<unknown>();
 				let closed = false;
 				let ready = false;
@@ -234,10 +237,10 @@ function harness(artifacts: string, tree = session(), scenario: Scenario = {}) {
 					if (ready || screen.includes("running · Esc close view")) return;
 					ready = true;
 					views.push({ leafId: tree.getLeafId(), screen, overlay: options?.overlay });
-					if (!scenario.view || viewCount > 1) frame.press("\x1b");
+					if (!drive) frame.press("\x1b");
 					else driving = Promise.resolve().then(async () => {
 						try {
-							await scenario.view!(frame);
+							await drive(frame);
 						} catch (error) {
 							viewErrors.push(error);
 						} finally {
@@ -270,9 +273,9 @@ function harness(artifacts: string, tree = session(), scenario: Scenario = {}) {
 				replyTitles.push(title);
 				return undefined;
 			},
-			editor: async (_title: string, draft: string) => {
+			editor: async (title: string, draft: string) => {
 				drafts.push(draft);
-				return scenario.edit?.(draft);
+				return scenario.edit?.(draft, title);
 			},
 			confirm: async () => scenario.confirm ?? false,
 		},
@@ -355,6 +358,28 @@ function toolTurn(prompt: string, stopReason: Message["stopReason"] = "stop"): M
 async function readState(dir: string) {
 	return JSON.parse(await readFile(join(dir, "annotate-threads.json"), "utf8"));
 }
+
+async function savedConclusions(dir: string) {
+	const tree = session();
+	const threads = notes.map((note, index) => {
+		tree.navigate(tree.anchor.id);
+		const first = tree.append("user", note.note);
+		const last = tree.append("assistant", "Thread reply");
+		const conclusion = index === 0 ? "The **cache owner** handles invalidation." : "Restore the previous version.";
+		return { ...note, status: "done", firstId: first.id, leafId: last.id, conclusion };
+	});
+	await mkdir(dir);
+	await writeFile(join(dir, "annotate-threads.json"), JSON.stringify({ anchorId: tree.anchor.id, threads }));
+	return tree;
+}
+
+const combinedMessage = [
+	"Conclusions from 2 annotation threads about your reply above. Each thread ran on its own branch, so you have not seen them. Act on these conclusions.",
+	'## Thread 1: "Use a shared cache"\nNote: Who owns invalidation?\nConclusion: The **cache owner** handles invalidation.',
+	'## Thread 2: "(the whole reply)"\nNote: Explain how the plan rolls back.\nConclusion: Restore the previous version.',
+].join("\n\n");
+
+const selectConclusions = (choices: string[]) => choices.find(choice => choice === "Send conclusions");
 
 export default async function verifyAnnotateThreads(): Promise<void> {
 	const root = await mkdtemp(join(tmpdir(), "omp-annotate-threads-"));
@@ -820,10 +845,137 @@ export default async function verifyAnnotateThreads(): Promise<void> {
 				},
 			});
 			await run.command();
-			assert.equal(run.drafts.length, 1);
-			assert.match(run.drafts[0]!, /^Conclusions from 1 annotation threads[\s\S]*Conclusion: The cache owner handles invalidation\./);
+			assert.deepEqual(run.drafts, [], "the combined preview must not open the editor");
+			assert.match(run.views[1]?.screen ?? "", /Conclusions from 1 annotation threads[\s\S]*Conclusion: The cache owner handles invalidation\./);
 			assert.equal((await readState(dir)).threads[0].status, "done");
 			assert.equal(run.sent.length, 1, "cancelling the combined review must not send it");
+		});
+
+		await check("Enter sends the exact preview text from the anchor and clears the run", async () => {
+			const dir = join(root, "preview-send");
+			const tree = await savedConclusions(dir);
+			const run = harness(dir, tree, {
+				select: selectConclusions,
+				view: view => view.press("\r"),
+			});
+			await run.command();
+			assert.deepEqual(run.sent, [combinedMessage]);
+			assert.equal(tree.getBranch().at(-2)?.parentId, tree.anchor.id);
+			assert.deepEqual(run.drafts, []);
+			await assert.rejects(access(join(dir, "annotate-threads.json")), { code: "ENOENT" });
+		});
+
+		await check("e opens an editor with a save hint; its saved edit returns to the preview and is sent on Enter", async () => {
+			const dir = join(root, "preview-edit");
+			const tree = await savedConclusions(dir);
+			const edited = "Keep the original plan scope.\n\n  Preserve this indentation.";
+			const run = harness(dir, tree, {
+				select: selectConclusions,
+				view: view => view.press("e"),
+				edit: (draft, title) => {
+					assert.equal(draft, combinedMessage);
+					assert.match(title, /Ctrl\+Q to save/);
+					return edited;
+				},
+				nextViews: [view => {
+					assert.match(view.screen() ?? "", /Keep the original plan scope\./);
+					assert.doesNotMatch(view.screen() ?? "", /Who owns invalidation\?/);
+					assert.deepEqual(run.sent, [], "saving an edit does not send it");
+					view.press("\r");
+				}],
+			});
+			await run.command();
+			assert.deepEqual(run.sent, [edited]);
+		});
+
+		await check("cancelling an edit returns to the unchanged preview; Enter sends the original text", async () => {
+			const dir = join(root, "preview-edit-cancel");
+			const tree = await savedConclusions(dir);
+			const run = harness(dir, tree, {
+				select: selectConclusions,
+				view: view => view.press("e"),
+				edit: () => undefined,
+				nextViews: [view => {
+					assert.equal(view.screen(), run.views[0]?.screen);
+					assert.deepEqual(run.sent, []);
+					view.press("\r");
+				}],
+			});
+			await run.command();
+			assert.deepEqual(run.drafts, [combinedMessage]);
+			assert.deepEqual(run.sent, [combinedMessage]);
+		});
+
+		await check("Esc sends nothing and leaves Send conclusions in the run menu", async () => {
+			const dir = join(root, "preview-cancel");
+			const tree = await savedConclusions(dir);
+			const leaf = tree.getLeafId();
+			const run = harness(dir, tree, {
+				select: selectConclusions,
+				async view(view) {
+					view.press("\x1b");
+					await view.waitFor("closed");
+				},
+			});
+			await run.command();
+			assert.match(run.views[0]?.screen ?? "", /Esc Cancel/);
+			assert.deepEqual(run.sent, []);
+			assert.deepEqual(run.drafts, []);
+			assert.equal(tree.getLeafId(), leaf);
+			const resumed = harness(dir, tree);
+			await resumed.command();
+			assert.ok(resumed.menus[0]?.includes("Send conclusions"));
+		});
+
+		await check("the preview renders every quote, note and conclusion and scrolls with the thread view keys", async () => {
+			const dir = join(root, "preview-scroll");
+			const tree = await savedConclusions(dir);
+			const run = harness(dir, tree, {
+				rows: 10,
+				select: selectConclusions,
+				view(view) {
+					const top = view.screen() ?? "";
+					assert.match(top, /Conclusions from 2 annotation threads/);
+					assert.match(top, /Enter Send · e Edit · Esc Cancel/);
+					assert.match(top, /↑\/↓  PageUp\/PageDown  Home\/End/);
+					assert.match(top, /Thread 1: "Use a shared cache"[\s\S]*Note: Who owns invalidation\?/);
+					assert.doesNotMatch(top, /Restore the previous version\./);
+					view.press("\x1b[B");
+					assert.notEqual(view.screen(), top);
+					view.press("\x1b[A");
+					assert.equal(view.screen(), top);
+					view.press("\x1b[6~");
+					const bottom = view.screen() ?? "";
+					assert.match(bottom, /Thread 2: "\(the whole reply\)"[\s\S]*Note: Explain how the plan rolls back\.[\s\S]*Conclusion: Restore the previous version\./);
+					assert.match(bottom, /Enter Send · e Edit · Esc Cancel/);
+					view.press("\x1b[5~");
+					assert.equal(view.screen(), top);
+					view.press("\x1b[F");
+					assert.equal(view.screen(), bottom);
+					view.press("\x1b[H");
+					assert.equal(view.screen(), top);
+				},
+			});
+			await run.command();
+			assert.match(run.views[0]?.screen ?? "", /Conclusion: The cache owner handles invalidation\./);
+		});
+
+		await check("without a TUI, the select menu offers Send, Edit and Cancel and sends the saved edit", async () => {
+			const dir = join(root, "preview-rpc");
+			const tree = await savedConclusions(dir);
+			const edited = "Restore first, then verify.";
+			const run = harness(dir, tree, {
+				mode: "rpc",
+				select: choices => selectConclusions(choices) ?? (
+					run.menus.length === 2 ? "Edit" : "Send"
+				),
+				edit: () => edited,
+			});
+			await run.command();
+			assert.deepEqual(run.menus.slice(1), [["Send", "Edit", "Cancel"], ["Send", "Edit", "Cancel"]]);
+			assert.deepEqual(run.drafts, [combinedMessage]);
+			assert.deepEqual(run.views, []);
+			assert.deepEqual(run.sent, [edited]);
 		});
 
 		const artifacts = join(root, "run");
@@ -934,6 +1086,7 @@ export default async function verifyAnnotateThreads(): Promise<void> {
 		});
 
 		const completeSecond = harness(artifacts, tree, {
+			view: view => view.press("e"),
 			edit: draft => draft.startsWith("Draft from") ? "Rollback restores the previous version." : undefined,
 		});
 		await completeSecond.command("done");
@@ -942,12 +1095,17 @@ export default async function verifyAnnotateThreads(): Promise<void> {
 			assert.doesNotMatch(completeSecond.drafts[0]!, /Thread two follow-up/);
 		});
 		assert.deepEqual(completeSecond.sent, [], "cancelling the combined conclusion does not send it");
-		assert.match(completeSecond.drafts[1]!, /## Thread 1: "Use a shared cache"\nNote: Who owns invalidation\?\nConclusion: The cache owner handles invalidation\./);
-		assert.match(completeSecond.drafts[1]!, /## Thread 2: "\(the whole reply\)"\nNote: Explain how the plan rolls back\.\nConclusion: Rollback restores the previous version\./);
+		const preview = completeSecond.views[0]?.screen ?? "";
+		await check("the combined preview shows both completed threads", async () => {
+			assert.match(preview, /Thread 1: "Use a shared cache"\s+Note: Who owns invalidation\?\s+Conclusion: The cache owner handles invalidation\./);
+			assert.match(preview, /Thread 2: "\(the whole reply\)"\s+Note: Explain how the plan rolls back\.\s+Conclusion: Rollback restores the previous version\./);
+		});
 		assert.equal(tree.getBranch().at(-1)?.id, secondLeaf.id);
 
 		const send = harness(artifacts, tree, {
-			select: choices => choices.find(choice => choice === "Send conclusions"),
+			select: selectConclusions,
+			view: view => view.press("e"),
+			nextViews: [view => view.press("\r")],
 			edit: draft => `${draft}\n\nKeep the original plan scope.`,
 		});
 		await send.command();
@@ -1000,7 +1158,7 @@ export default async function verifyAnnotateThreads(): Promise<void> {
 			await start.command();
 			const branch = tree.getBranch();
 			assert.deepEqual(branch.slice(-4).map(entry => entry.type), ["custom_message", "compaction", "message", "message"]);
-			const finish = harness(dir, tree, { edit: draft => draft, promptMetadata: true });
+			const finish = harness(dir, tree, { edit: draft => draft, promptMetadata: true, view: view => view.press("\r") });
 			await finish.command();
 			assert.match(finish.menus[0]?.[0] ?? "", /\[open, current\]/);
 			await finish.command("done");
@@ -1118,6 +1276,7 @@ export default async function verifyAnnotateThreads(): Promise<void> {
 			const restarted = harness(dir, tree);
 			const finish = harness(dir, tree, {
 				edit: draft => draft,
+				view: view => view.press("\r"),
 				beforeReply: async () => { await restarted.command("done"); },
 			});
 			await finish.command("done");

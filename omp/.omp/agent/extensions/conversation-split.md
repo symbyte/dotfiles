@@ -54,7 +54,7 @@ Use Alt+Shift+A or `/annotate-threads` to add notes to the latest assistant repl
 | Alt+Shift+A or `/annotate-threads` during a run | Start or resume a thread, or abandon the run without removing its branches. |
 | `d` in an open thread view | Draft a conclusion in the view when no turn runs. |
 | `/annotate-threads done` from the main view | Draft a conclusion for the current thread branch. Edit and save it in the main editor, or press Escape to cancel. |
-| **Send conclusions** | Review and send all conclusions as one message from the original reply. This choice is available after every thread is done. |
+| **Send conclusions** | Preview all conclusions as one message. This choice is available after every thread is done. |
 
 The thread view shows the quote, note, and recorded exchanges. Each recorded exchange shows only the final answer, not tool activity or intermediate text. A done thread also shows its saved conclusion. Older runs start with an empty log; the extension does not copy prior messages from the branch.
 
@@ -70,7 +70,13 @@ Press `d` outside the reply field. The view shows `Drafting conclusion…` until
 
 The side turn sends the current conversation context to the model provider. The prompt asks the model to use only the quote, note, and thread log. After you save, the next pending thread starts in the same view.
 
-After the last thread, the extension opens the combined conclusion for review. Cancel it to send later from the menu. An active run remains available when you resume the session. Use these commands from the main view.
+After the last thread, the extension shows a read-only preview. Use Up, Down, PageUp, PageDown, Home or End to scroll. Press Enter to send the preview as one message from the original reply.
+
+Press `e` to edit the preview. The editor title shows the save key (Ctrl+Q by default). Save to return to the preview with your edits. Press Escape in the editor to return without changes.
+
+Press Escape in the preview to close it without a send. The saved thread conclusions do not change. **Send conclusions** stays in the menu, even when you resume the session. Use these commands from the main view.
+
+Outside the terminal interface, choose **Send**, **Edit**, or **Cancel** from the menu.
 
 ## Annotation rendering
 

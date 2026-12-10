@@ -1,7 +1,7 @@
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { setImmediate } from "node:timers/promises";
-import { getKeybindings, type ExtensionAPI, type ExtensionCommandContext, type ExtensionContext } from "@oh-my-pi/pi-coding-agent";
+import { formatKeyHint, getKeybindings, type ExtensionAPI, type ExtensionCommandContext, type ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import type { SessionEntry } from "@oh-my-pi/pi-coding-agent/session/session-entries";
 import { type } from "@oh-my-pi/omptype";
 import { signal } from "@oh-my-pi/pi-tui";
@@ -85,6 +85,68 @@ const stateFile = "annotate-threads.json";
 const wholeReply = "(the whole reply)";
 const sendConclusionsLabel = "Send conclusions";
 const abandonLabel = "Abandon threads";
+const scrollHint = "↑/↓  PageUp/PageDown  Home/End";
+
+function cleanViewText(text: string) {
+	return replaceTabs(sanitizeText(text));
+}
+
+function markdownRows(text: string, width: number, theme: NonNullable<Parameters<typeof renderMarkdownFrame>[2]>["theme"]) {
+	return renderMarkdownFrame(cleanViewText(text), width, { theme, hyperlinks: false }).rows;
+}
+
+function scrollPosition(key: string, top: number | undefined, max: number, pageSize: number) {
+	if (key === "home") return 0;
+	if (key === "end") return undefined;
+	const offset = key === "up" ? -1 : key === "down" ? 1
+		: key === "pageUp" ? -pageSize : key === "pageDown" ? pageSize : undefined;
+	if (offset === undefined) return top;
+	const next = Math.max(0, Math.min(top ?? max, max) + offset);
+	return next < max ? next : undefined;
+}
+
+async function reviewConclusions(ctx: ExtensionContext, message: string) {
+	if (ctx.mode !== "tui") return ctx.ui.select(`${sendConclusionsLabel}\n\n${cleanViewText(message)}`, ["Send", "Edit", "Cancel"]);
+
+	return ctx.ui.custom<"Send" | "Edit" | "Cancel">((ui, theme, _keybindings, done) => {
+		let widthOfBody = 0;
+		let body: string[] = [];
+		let top: number | undefined = 0;
+		let max = 0;
+		let pageSize = 1;
+		return {
+			render(width: number) {
+				if (width <= 0) return [];
+				if (width !== widthOfBody) {
+					body = markdownRows(message, width, theme);
+					widthOfBody = width;
+				}
+				const height = ui.size().rows;
+				const header = theme.style("strong", theme.fg("accent", truncate(sendConclusionsLabel, width)));
+				const footer = wrap("Enter Send · e Edit · Esc Cancel", width);
+				footer.length = Math.min(footer.length, height);
+				if (height - footer.length >= 3) footer.push(theme.fg("dim", truncate(scrollHint, width)));
+				pageSize = Math.max(0, height - footer.length - 1);
+				max = Math.max(0, body.length - pageSize);
+				const start = Math.min(top ?? max, max);
+				const rows = height > footer.length ? [header] : [];
+				for (let index = start; index < start + pageSize; index++) rows.push(body[index] ?? "");
+				rows.push(...footer);
+				return rows;
+			},
+			handleInput(data: string) {
+				const key = decodeKey(data, { backspaceIsCtrl: false });
+				if (!key || key.kind === "release") return;
+				switch (key.id) {
+					case "enter": done("Send"); break;
+					case "e": done("Edit"); break;
+					case "escape": done("Cancel"); break;
+					default: top = scrollPosition(key.id, top, max, pageSize);
+				}
+			},
+		};
+	}, { overlay: true, fullscreen: true });
+}
 
 async function showThreadHistory(
 	ctx: ExtensionContext, history: ThreadHistory, total: number,
@@ -105,8 +167,7 @@ async function showThreadHistory(
 	function createView(...[ui, theme, keybindings, done]: Parameters<Parameters<typeof ctx.ui.custom<void>>[0]>) {
 		history.refresh = ui.requestRender;
 		history.close = () => done(undefined);
-		const clean = (text: string) => replaceTabs(sanitizeText(text));
-		const markdown = (text: string, width: number) => renderMarkdownFrame(clean(text), width, { theme, hyperlinks: false }).rows;
+		const markdown = (text: string, width: number) => markdownRows(text, width, theme);
 		function layout(width: number, height: number, thread: Thread, editorHeight: number, instructions: string): HistoryLayout {
 			const index = history.index;
 			const turn = history.running;
@@ -115,9 +176,9 @@ async function showThreadHistory(
 			const header = [theme.style("strong", theme.fg("accent", truncate(`Thread ${index + 1} of ${total} · ${thread.status}`, width)))];
 			const annotation = [
 				...markdown(`Quote: ${thread.quote ?? wholeReply}`, width),
-				...wrap(clean(`Note: ${thread.note}`), width),
+				...wrap(cleanViewText(`Note: ${thread.note}`), width),
 			];
-			if (notice) footer.unshift(theme.fg(notice.color, truncate(clean(notice.text.replace(/\s+/g, " ")).trim(), width)));
+			if (notice) footer.unshift(theme.fg(notice.color, truncate(cleanViewText(notice.text.replace(/\s+/g, " ")).trim(), width)));
 			footer.length = Math.min(footer.length, Math.max(0, height - editorHeight - 2));
 			const pinAnnotation = annotation.length * 2 <= height - footer.length - editorHeight - 2;
 			const body: string[] = pinAnnotation ? [] : annotation;
@@ -141,7 +202,7 @@ async function showThreadHistory(
 			if (running) body.push(theme.style("strong", "Agent · running"));
 			if (!editorHeight && height - header.length - footer.length >= 4) {
 				footer.unshift("");
-				footer.push(theme.fg("dim", truncate("↑/↓  PageUp/PageDown  Home/End", width)));
+				footer.push(theme.fg("dim", truncate(scrollHint, width)));
 			}
 			return { width, height, index, thread, running, editorHeight, instructions, notice, header, body, footer,
 				pageSize: Math.max(0, height - header.length - footer.length - editorHeight) };
@@ -228,10 +289,6 @@ async function showThreadHistory(
 			})();
 			ui.requestRender();
 		}
-		function scrollBy(offset: number) {
-			const next = Math.max(0, Math.min(scrollTop ?? maxScroll, maxScroll) + offset);
-			scrollTop = next < maxScroll ? next : undefined;
-		}
 		return {
 			render(width: number) {
 				if (width <= 0) return [];
@@ -296,12 +353,7 @@ async function showThreadHistory(
 					case "d":
 						if (!conclusion && !history.running && history.thread().status === "open" && ctx.isIdle()) startConclusion();
 						break;
-					case "up": scrollBy(-1); break;
-					case "down": scrollBy(1); break;
-					case "pageUp": scrollBy(-(cached?.pageSize ?? 1)); break;
-					case "pageDown": scrollBy(cached?.pageSize ?? 1); break;
-					case "home": scrollTop = 0; break;
-					case "end": scrollTop = undefined; break;
+					default: scrollTop = scrollPosition(key.id, scrollTop, maxScroll, cached?.pageSize ?? 1);
 				}
 			},
 			dispose() {
@@ -743,11 +795,26 @@ async function runCommand(ctx: ExtensionCommandContext, send: SendPrompt, path: 
 			sections.push(`## Thread ${index + 1}: "${thread.quote ?? wholeReply}"\nNote: ${thread.note}\nConclusion: ${thread.conclusion}`);
 		}
 		const heading = `Conclusions from ${run.threads.length} annotation threads about your reply above. Each thread ran on its own branch, so you have not seen them. Act on these conclusions.`;
-		const message = await ctx.ui.editor(sendConclusionsLabel, [heading, ...sections].join("\n\n"));
-		if (!message?.trim() || !inMainView()) return;
-		await ctx.waitForIdle();
-		if (!inMainView()) return;
-		await sendAtAnchor(run, message, async () => { await rm(path); });
+		let message = [heading, ...sections].join("\n\n");
+		while (inMainView()) {
+			const choice = await reviewConclusions(ctx, message);
+			if (!inMainView()) return;
+			if (choice === "Send") {
+				if (!message.trim()) return;
+				await ctx.waitForIdle();
+				if (inMainView()) await sendAtAnchor(run, message, async () => { await rm(path); });
+				return;
+			}
+			if (choice !== "Edit") return;
+			let title = "Edit conclusions";
+			if (ctx.mode === "tui") {
+				const bindings = getKeybindings().keysFor("app.message.followUp");
+				const first = bindings[0];
+				const key = !first || bindings.includes("ctrl+q") ? "Ctrl+Q" : formatKeyHint(first);
+				title += ` (${key} to save)`;
+			}
+			message = await ctx.ui.editor(title, message) ?? message;
+		}
 	}
 
 	async function abandon() {
