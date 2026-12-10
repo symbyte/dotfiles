@@ -88,3 +88,18 @@ command = "exec lazygit"
 key = "alt+shift+l"
 type = "pane"
 command = 'LESSSECURE=1 LESSSECURE_ALLOW= LESS= LESSOPEN= LESSCLOSE= exec less -M +G -- "$HOME/.cache/ticket-watch.log"'
+
+[[keys.command]]
+key = "alt+v"
+type = "shell"
+command = '''
+herdr_bin=${HERDR_BIN_PATH:-herdr}
+repo="$HOME/projects/codenta/codenta-web"
+if [ ! -r "$repo/.claude/skills/verification-tour/SKILL.md" ]; then
+    "$herdr_bin" notification show "Verification Tour" --body "Skill file not found in $repo."
+    exit 1
+fi
+created=$("$herdr_bin" workspace create --label "Verification Tour" --cwd "$repo" --focus) || exit
+pane=$(printf '%s\n' "$created" | jq -er '.result.root_pane.pane_id') || exit
+exec "$herdr_bin" agent start "verification-tour-$$" --kind omp --pane "$pane" --timeout 60000 -- /skill:verification-tour
+'''
