@@ -108,16 +108,16 @@ OMP does not expose a public extension hook for these rows. This extension wraps
 
 Search matches literal text in the displayed body of the current file or message. It ignores case unless the query contains an uppercase letter. It previews matches as you type and wraps at the ends. The extension hooks the review model's `key()` and `frame()` methods through the same terminal painter that the rendering extension uses.
 
-## Replies held for the evidence guard
+## Replies held for stop hooks
 
-`evidence-guard/index.ts` shows a final reply only after the run settles, so the evidence guard checks it first. A reply that the guard blocks never shows. The guard warning stays in the activity pane.
+`evidence-guard/index.ts` holds a final reply until omp's stop hooks finish. If the hooks request another attempt, the conversation pane does not show that reply. Hook warnings stay in the activity pane.
 
-- A final reply does not stream. It shows complete when the run ends, after the guard check (up to 7 seconds).
+- A final reply does not stream. It shows complete when omp can stop.
 - Text before a tool call shows when the tool call starts. A reply that you stop with Escape, or that fails, shows at once.
 - A reply also shows when the run pauses for background work, without a guard check.
-- A reply that another stop hook blocks, such as the comment policy, still shows.
+- The same gate applies to the evidence guard and to other stop hooks, including the comment policy.
 - `config.yml` sets `extensionRenderers.assistantText: true`, because the gate needs it.
-- The session, `/export` and the model context keep the blocked reply. A resumed session shows it.
+- When you resume or switch branches, the gate uses the saved `session-stop-continuation` entries to hide those replies again. The session, `/export` and the model context keep the original text.
 
 ## Verification
 

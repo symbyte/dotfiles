@@ -19,19 +19,17 @@ export default function registerEvidenceGuard(pi: ExtensionAPI): void {
 		for (const timestamp of timestamps) ctx.ui?.rerenderMessage(timestamp);
 	};
 	const goLive = (ctx: ExtensionContext) => {
-		if (ctx.agent.kind === "main") gate.goLive(Date.now());
+		if (ctx.agent.kind !== "main") return;
+		gate.restore(ctx.sessionManager.getBranch());
+		gate.goLive(Date.now());
 	};
 	pi.registerAssistantTextRenderer(({ message }) => gate.hides(message) ? "" : undefined);
 	pi.on("session_start", (_event, ctx) => goLive(ctx));
 	pi.on("session_switch", (_event, ctx) => goLive(ctx));
+	pi.on("session_tree", (_event, ctx) => goLive(ctx));
 	pi.on("message_end", ({ message }, ctx) => {
-		if (message.role === "assistant") redraw(gate.ended(message), ctx);
+		redraw(message.role === "assistant" ? gate.ended(message) : gate.otherMessage(message.role === "custom" ? message.customType : undefined), ctx);
 	});
-	pi.on("agent_end", (_event, ctx) => redraw(gate.settle(), ctx));
-	const guard = createEvidenceGuard(ctx => createModelJudge(ctx, instructions, labels), appendDecision);
-	pi.on("session_stop", async (event, ctx) => {
-		const result = await guard(event, ctx);
-		if (result?.decision === "block" && event.last_assistant_message?.role === "assistant") gate.reject(event.last_assistant_message.timestamp);
-		return result;
-	});
+	pi.on("agent_end", (event, ctx) => redraw(gate.runEnded(event), ctx));
+	pi.on("session_stop", createEvidenceGuard(ctx => createModelJudge(ctx, instructions, labels), appendDecision));
 }

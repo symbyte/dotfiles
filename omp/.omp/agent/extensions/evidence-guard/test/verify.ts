@@ -8,7 +8,8 @@ import { Settings, type ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import type { SessionStopEvent } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/types";
 import { createModelJudge } from "../../../model-judge/judge";
 import { createEvidenceGuard, instructions, labels, type Decision, type EvidenceJudge, type EvidenceVerdict } from "../guard";
-import { createReplyGate } from "../reply-gate";
+import type { SessionEntry } from "@oh-my-pi/pi-coding-agent/session/session-entries";
+import { createReplyGate, stopHookContinuation } from "../reply-gate";
 
 type Message = SessionStopEvent["messages"][number];
 type UserOptions = { synthetic?: boolean; attribution?: "user" | "agent"; timestamp?: number };
@@ -125,21 +126,33 @@ export default async function verifyEvidenceGuard(): Promise<void> {
 			const gate = createReplyGate();
 			gate.goLive(1_000);
 			assert.equal(gate.hides(reply(1_001)), true, "a final reply is hidden while it streams");
-			assert.deepEqual(gate.ended(reply(1_001, "stop")), [], "a complete final reply waits for the stop checks");
+			assert.deepEqual(gate.ended(reply(1_001, "stop")), [], "a complete final reply waits for the stop hooks");
 			assert.equal(gate.hides(reply(1_001, "stop")), true, "a complete final reply stays hidden until the run settles");
-			assert.deepEqual(gate.settle(), [1_001], "the run settles and releases the reply");
+			assert.deepEqual(gate.runEnded({ willContinue: false }), [1_001], "the run settles and releases the reply");
 			assert.equal(gate.hides(reply(1_001, "stop")), false, "a released reply shows");
 		}
 		{
 			const gate = createReplyGate();
 			gate.goLive(1_000);
 			gate.ended(reply(1_001, "stop"));
-			gate.reject(1_001);
-			assert.deepEqual(gate.settle(), [], "a rejected reply is not released when the run continues");
+			assert.deepEqual(gate.runEnded({ willContinue: true }), [], "a reply stays held while the run continues");
+			assert.deepEqual(gate.otherMessage("tool-command-mount-notice"), [], "an unrelated notice cannot release a held reply");
+			assert.deepEqual(gate.otherMessage(stopHookContinuation), [], "a stop hook refusal does not release the reply");
 			gate.ended(reply(1_002, "stop"));
-			assert.deepEqual(gate.settle(), [1_002], "the rewrite is released when the run settles");
-			assert.equal(gate.hides(reply(1_001, "stop")), true, "a rejected reply never shows");
+			assert.deepEqual(gate.runEnded({ willContinue: false }), [1_002], "the rewrite is released when the run settles");
+			assert.equal(gate.hides(reply(1_001, "stop")), true, "a refused reply never shows");
 			assert.equal(gate.hides(reply(1_002, "stop")), false, "the rewrite shows");
+		}
+		{
+			const gate = createReplyGate();
+			gate.goLive(1_000);
+			gate.ended(reply(1_001, "stop"));
+			gate.runEnded({ willContinue: true });
+			assert.deepEqual(gate.ended(reply(1_002, "stop")), [1_001], "a non-stop continuation releases the prior reply when its next reply ends");
+			assert.deepEqual(gate.runEnded({ willContinue: true, awaitingAsyncWork: true }), [1_002], "a pause for background work releases the reply");
+			gate.ended(reply(1_003, "stop"));
+			gate.runEnded({ willContinue: true });
+			assert.deepEqual(gate.ended(reply(1_004, "stop")), [1_003], "a new reply with no refusal before it releases the held reply");
 		}
 		{
 			const gate = createReplyGate();
@@ -149,8 +162,23 @@ export default async function verifyEvidenceGuard(): Promise<void> {
 			assert.deepEqual(gate.ended(reply(1_002, "aborted")), [1_002], "a stopped reply is released when it ends");
 			assert.equal(gate.hides(reply(1_002, "aborted")), false, "a stopped reply shows");
 			assert.equal(gate.hides(reply(1_002, "error")), false, "a failed reply shows");
-			assert.deepEqual(gate.settle(), [], "nothing is left to release");
+			assert.deepEqual(gate.runEnded({ willContinue: false }), [], "nothing is left to release");
 			assert.equal(gate.hides(reply(999, "stop")), false, "a reply from before the session went live shows");
+		}
+		{
+			const said = (timestamp: number, withCall = false) => ({ type: "message", message: { role: "assistant", ...reply(timestamp, withCall ? "toolUse" : "stop", withCall) } }) as SessionEntry;
+			const continued = (customType = stopHookContinuation) => ({ type: "custom_message", customType }) as SessionEntry;
+			const gate = createReplyGate();
+			gate.restore([
+				said(10), continued("tool-command-mount-notice"), continued(),
+				said(20, true), said(21), continued(), said(22), continued(),
+				said(30), continued("todo-reminder"), said(31),
+			]);
+			gate.goLive(1_000);
+			const shown = (timestamp: number) => timestamp === 20 ? reply(timestamp, "toolUse", true) : reply(timestamp, "stop");
+			assert.deepEqual([10, 20, 21, 22, 30, 31].filter(timestamp => gate.hides(shown(timestamp))), [10, 21, 22], "a resumed session hides each saved reply that a stop hook refused");
+			gate.restore([said(10), said(31)]);
+			assert.equal(gate.hides(reply(10, "stop")), false, "the refusal must be on the current branch");
 		}
 		assert.equal(createReplyGate().hides(reply(1_001)), false, "a session that never goes live, such as a subagent, hides nothing");
 	}
