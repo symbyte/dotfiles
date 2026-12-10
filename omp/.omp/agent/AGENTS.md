@@ -93,7 +93,7 @@
   link" permalink). Put the wait before the blocked task, as for a blocker.
 - Never check a wait yourself with a timer, a sleep loop, a background job
   or `wait`: Herdr then shows the session as working. End the turn instead.
-  `ticket-watch` checks every wait from cron each hour. It wakes you with a
+  `ticket-watch` checks every wait from cron every 10 minutes. It wakes you with a
   prompt when an ENG id in `<who>` closes, when a linked issue or pull
   request closes, or when a linked issue, pull request or Slack thread gets
   a reply from someone else.
@@ -141,7 +141,7 @@
 - Then end the turn and leave the workspace open. Do not start a timer, a
   background job or a sleep loop to check the blocker: Herdr then shows the
   workspace as working.
-- `ticket-watch` runs from cron every hour. It reads the "blocked by"
+- `ticket-watch` runs from cron every 10 minutes. It reads the "blocked by"
   tickets on Linear and the open waits in the todo list. While one is open,
   it marks the Herdr workspace `⏸ <who>` and names the agent's pane
   `ENG-MMMM ⏸ <who>`, which the Goto picker shows. When the last one closes,

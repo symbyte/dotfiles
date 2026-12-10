@@ -27,7 +27,7 @@ then waits on Steven and not on someone else.
 The token $parked on the pane and on its workspace reads "⏸ ENG-1234" or "⏸ Daniel" while
 the pane waits. When the last wait closes, it reads "▶ unblocked" and a Herdr notification
 shows once. The mark clears when the agent in that pane is next seen working. Cron runs this
-every hour; nothing runs in the waiting pane itself.
+every 10 minutes; nothing runs in the waiting pane itself.
 
 The Goto picker shows pane names and not tokens, so each agent pane of a marked ticket is
 also named "ENG-5678 ⏸ ENG-1234", or "⏸ Daniel" without a ticket. The name clears with the
@@ -56,7 +56,7 @@ LINEAR_LINK = re.compile(r"https://linear\.app/[\w-]+/issue/(ENG-\d+)", re.IGNOR
 PR_LINK = re.compile(r"https://github\.com/([\w.-]+/[\w.-]+)/pull/(\d+)")
 SLACK_LINK = re.compile(r"https://[\w-]+\.slack\.com/archives/([A-Z0-9]+)/p(\d{10})(\d{6})(?:\?\S*?thread_ts=(\d+\.\d+))?")
 SLACK_ME = "U0CHD4JH36G"
-SLACK_MODEL = "anthropic/claude-haiku-5-5:low"
+SLACK_MODEL = "openai-codex/gpt-6.2-astra:low"
 SLACK_READS = ["mcp__slack_read_thread", "mcp__slack_read_channel"]
 SLACK_WRITES = [
     "mcp__slack_send_message", "mcp__slack_send_message_draft", "mcp__slack_schedule_message",
