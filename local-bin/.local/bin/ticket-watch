@@ -15,13 +15,16 @@ from datetime import datetime, timezone
 USAGE = """Mark Herdr workspaces whose agent waits on someone other than Steven, and announce when it no longer does.
 
 For each Herdr pane, the ticket is the ENG id in the git branch of the pane's directory.
-A pane waits on someone else while either of these is open:
+A pane waits on someone else while any of these is open:
+- a manual hold in $XDG_STATE_HOME/ticket-watch-holds.json, an optional JSON
+  object mapping uppercase ticket IDs to lists of names;
 - a "blocked by" ticket of its ticket on Linear;
 - a "⏸ Waiting on <who>: ..." item in its omp session's todo list, which the blocker-guard
   todo backend mirrors to $XDG_STATE_HOME/omp-blockers/<session id>.json.
-A wait whose <who> names ENG ids follows those tickets on Linear. Any other wait stays open
-until the agent closes its todo item. A ticket closes when its Linear state is completed
-(merged and after), canceled or duplicate.
+
+Remove a name from the file to clear that manual hold. A todo wait whose <who> names ENG
+ids follows those tickets on Linear. Any other todo wait stays open until the agent closes
+it. A ticket closes when its Linear state is completed (merged and after), canceled or duplicate.
 
 An open "🔴 Blocker for Steven:" item in the same session hides the mark, because the pane
 then waits on Steven and not on someone else.
@@ -315,9 +318,9 @@ def set_token(kind, target, value):
     herdr(kind, "report-metadata", target, "--source", SOURCE, *change)
 
 
-def load_memory():
+def load_state(path):
     try:
-        return json.loads(MEMORY.read_text())
+        return json.loads(path.read_text())
     except FileNotFoundError:
         return {}
 
@@ -370,7 +373,8 @@ def main():
         if pane["subject"]:
             panes_by_subject.setdefault(pane["subject"], []).append(pane)
 
-    memory = load_memory()
+    memory = load_state(MEMORY)
+    holds = load_state(STATE_HOME / "ticket-watch-holds.json")
     remembered_waits = memory.get("waits", {})
     next_waits = {}
     tokens = {}
@@ -416,11 +420,12 @@ def main():
             if subject in remembered_waits:
                 next_waits[subject] = remembered_waits[subject]
             continue
-        open_blockers = list({blocker["id"]: blocker for blocker in relation_open + todo_open}.values())
-        open_ids = {blocker["id"] for blocker in open_blockers}
-        closed_blockers = list({blocker["id"]: blocker for blocker in relation_closed + todo_closed if blocker["id"] not in open_ids}.values())
+        open_blockers = {name: {"id": name, "state": "waiting"} for name in holds.get(ticket, ())}
+        for blocker in relation_open + todo_open:
+            open_blockers[blocker["id"]] = blocker
+        closed_blockers = list({blocker["id"]: blocker for blocker in relation_closed + todo_closed if blocker["id"] not in open_blockers}.values())
         working = any(pane.get("agent_status") == "working" for pane in subject_panes)
-        token, notify, entry = decide(open_blockers, closed_blockers, remembered_waits.get(subject), working, waiting_on_steven)
+        token, notify, entry = decide(open_blockers.values(), closed_blockers, remembered_waits.get(subject), working, waiting_on_steven)
         tokens[subject] = token
         if entry is not None:
             next_waits[subject] = entry

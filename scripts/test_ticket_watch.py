@@ -7,6 +7,7 @@ import sys
 import tempfile
 from pathlib import Path
 import unittest
+from unittest.mock import patch
 
 
 WATCH = runpy.run_path(str(Path(__file__).resolve().parents[1] / "local-bin/.local/bin/ticket-watch"))
@@ -314,6 +315,58 @@ class PlanRenamesTest(unittest.TestCase):
             plan_renames({"w1:p1": None}, {"w1:p1": "ENG-5788 ⏸ ENG-6062"}, kept={"w1:p1"}),
             ({}, {"w1:p1": "ENG-5788 ⏸ ENG-6062"}),
         )
+
+
+class ManualHoldTest(unittest.TestCase):
+    def test_a_manual_hold_outlasts_a_linear_blocker_without_suppressing_wake_news(self):
+        main = WATCH["main"]
+        waiting = wait("ENG-6062")
+        state_type, state_name = "started", "In Progress"
+
+        def herdr(*args):
+            self.assertEqual(args, ("pane", "list"))
+            return {"result": {"panes": [{
+                "pane_id": "w1:p1", "workspace_id": "w1", "cwd": "/work",
+                "agent": "omp", "agent_status": "idle", "agent_session": {"value": "session_01a2.jsonl"},
+            }]}}
+
+        def run():
+            with redirect_stdout(StringIO()) as log:
+                self.assertEqual(main(), 0)
+            return log.getvalue().splitlines()
+
+        with tempfile.TemporaryDirectory() as directory:
+            state_home = Path(directory)
+            holds = state_home / "ticket-watch-holds.json"
+            holds.write_text(json.dumps({"ENG-5788": ["Daniel", "Daniel"]}))
+            memory = state_home / "ticket-watch.json"
+            memory.write_text(json.dumps({"waits": {"ENG-5788": {"notified": False}}}))
+            mirrors = state_home / "omp-blockers"
+            mirrors.mkdir()
+            (mirrors / "01a2.json").write_text(json.dumps({"steven": False, "others": [waiting]}))
+
+            def linear_issue(ticket, query):
+                if query == WATCH["BLOCKERS_QUERY"]:
+                    self.assertEqual(ticket, "ENG-5788")
+                    return {"inverseRelations": {"nodes": [relation("blocks", "ENG-6062", state_type, state_name)]}}
+                self.assertEqual(ticket, "ENG-6062")
+                return {"state": {"type": state_type, "name": state_name}, "comments": {"nodes": []}}
+
+            with patch.object(sys, "argv", ["ticket-watch", "--dry-run"]), patch.dict(
+                main.__globals__, STATE_HOME=state_home, MEMORY=memory, MIRRORS=mirrors,
+                herdr=herdr, branch_of=lambda _: "eng-5788-prep-seat", linear_issue=linear_issue,
+            ):
+                self.assertEqual(run(), ["ENG-5788 ⏸ Daniel ENG-6062", "w1:p1 name ENG-5788 ⏸ Daniel ENG-6062"])
+
+                state_type, state_name = "completed", "Done"
+                wake = f"w1:p1 wake: - “{waiting['item']}”: ENG-6062 is Done"
+                self.assertEqual(run(), ["ENG-5788 ⏸ Daniel", "w1:p1 name ENG-5788 ⏸ Daniel", wake])
+
+                holds.unlink()
+                self.assertEqual(run(), [
+                    "ENG-5788 ▶ unblocked", "ENG-5788 notify: ENG-6062 Done",
+                    "w1:p1 name ENG-5788 ▶ unblocked", wake,
+                ])
 
 
 class ScheduledRunTest(unittest.TestCase):
