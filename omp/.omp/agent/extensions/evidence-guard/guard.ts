@@ -70,10 +70,11 @@ const requestBudget = 4_000;
 const actionReserve = 2_000;
 const blockCap = 2;
 const proof = 'RULES.md "Proof"';
+const keepFacts = "The user never sees a blocked reply, so your new reply must keep every fact, question, risk and choice from it.";
 const blockReasons = {
-	MISSING: `${proof}: List each thing the task requires under **Completion list:**, as a checkbox with its evidence on the same line. Quote the observed value and name its source. If you cannot observe an item, leave it unchecked and name the check that would close it.`,
-	PROXY: `${proof}: A passing test or code inspection does not prove the observable result. Check the result itself and put what you observed on the line of its item in the **Completion list:**, or leave the item unchecked and name the check that would close it.`,
-	STALE: `${proof}: Check the item after the last change to it. Put this new observation and its source on the line of the item in the **Completion list:**, or leave the item unchecked and name the check that would close it.`,
+	MISSING: `${proof}: List each thing the task requires under **Completion list:**, as a checkbox with its evidence on the same line. Quote the observed value and name its source. If you cannot observe an item, leave it unchecked and name the check that would close it. ${keepFacts}`,
+	PROXY: `${proof}: A passing test or code inspection does not prove the observable result. Check the result itself and put what you observed on the line of its item in the **Completion list:**, or leave the item unchecked and name the check that would close it. ${keepFacts}`,
+	STALE: `${proof}: Check the item after the last change to it. Put this new observation and its source on the line of the item in the **Completion list:**, or leave the item unchecked and name the check that would close it. ${keepFacts}`,
 };
 const changeTools = { edit: true, write: true, ast_edit: true, apply_patch: true, task: true, bash: true, eval: true };
 const readVerb = /^(get|list|read|search|retrieve|describe)_/;
@@ -231,9 +232,9 @@ async function check(judge: EvidenceJudge, prepare: () => Evidence | Promise<Evi
 }
 
 type GuardOptions = { deadlineMs?: number; secretSettings?: Settings };
-type TurnState = { boundaryIndex: number; boundaryTimestamp: number | null; blocked: number; failed: boolean; lastModel: string | null; blockedReply: number | null };
+type TurnState = { boundaryIndex: number; boundaryTimestamp: number | null; blocked: number; failed: boolean; lastModel: string | null };
 
-export function createEvidenceGuard(createJudge: (ctx: ExtensionContext) => EvidenceJudge, report: (decision: Decision) => Promise<void>, hideReply: (timestamp: number, ctx: ExtensionContext) => void, { deadlineMs = 7_000, secretSettings = settings }: GuardOptions = {}) {
+export function createEvidenceGuard(createJudge: (ctx: ExtensionContext) => EvidenceJudge, report: (decision: Decision) => Promise<void>, { deadlineMs = 7_000, secretSettings = settings }: GuardOptions = {}) {
 	const turns = new Map<string, TurnState>();
 	return async (event: SessionStopEvent, ctx: ExtensionContext): Promise<SessionStopEventResult | undefined> => {
 		const boundary = turnBoundary(event.messages);
@@ -242,13 +243,8 @@ export function createEvidenceGuard(createJudge: (ctx: ExtensionContext) => Evid
 		const previous = turns.get(event.session_id);
 		const current = previous && previous.boundaryIndex === boundaryIndex && previous.boundaryTimestamp === boundaryTimestamp
 			? previous
-			: { boundaryIndex, boundaryTimestamp, blocked: 0, failed: false, lastModel: null, blockedReply: null };
+			: { boundaryIndex, boundaryTimestamp, blocked: 0, failed: false, lastModel: null };
 		if (current !== previous) turns.set(event.session_id, current);
-		const reply = event.last_assistant_message?.role === "assistant" ? event.last_assistant_message : undefined;
-		if (current.blockedReply !== null && reply && reply.timestamp !== current.blockedReply && textOf(reply.content).trim()) {
-			hideReply(current.blockedReply, ctx);
-		}
-		current.blockedReply = null;
 		const finish = async (label: DecisionLabel, model: string | null, reason?: string) => {
 			const cap_reached = Boolean(reason && current.blocked >= blockCap);
 			const decision = reason && !cap_reached ? "blocked" : "allowed";
@@ -256,7 +252,6 @@ export function createEvidenceGuard(createJudge: (ctx: ExtensionContext) => Evid
 				current.blocked++;
 				current.failed = label === "check_failed";
 				current.lastModel = model;
-				current.blockedReply = reply?.timestamp ?? null;
 			}
 			try {
 				await report({ session_id: event.session_id, boundary_timestamp: boundaryTimestamp, label, model, decision, cap_reached });
@@ -288,7 +283,7 @@ export function createEvidenceGuard(createJudge: (ctx: ExtensionContext) => Evid
 		const model = result.model ?? null;
 		if (result.kind === "check_failed") {
 			const failure = sanitizeText(result.reason).replace(/\s+/g, " ").trim().slice(0, 500);
-			return finish("check_failed", model, `The evidence check failed: ${failure}. If your reply reports finished work, give it a **Completion list:** per ${proof}, with the evidence for each item on the same line. If it asks a question or reports unfinished work, send it again unchanged.`);
+			return finish("check_failed", model, `The evidence check failed: ${failure}. If your reply reports finished work, give it a **Completion list:** per ${proof}, with the evidence for each item on the same line. If it asks a question or reports unfinished work, send it again unchanged. ${keepFacts}`);
 		}
 		const label = result.verdict;
 		return finish(label, model, label === "MISSING" || label === "PROXY" || label === "STALE" ? blockReasons[label] : undefined);

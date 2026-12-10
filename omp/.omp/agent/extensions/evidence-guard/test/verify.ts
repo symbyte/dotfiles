@@ -8,6 +8,7 @@ import { Settings, type ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import type { SessionStopEvent } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/types";
 import { createModelJudge } from "../../../model-judge/judge";
 import { createEvidenceGuard, instructions, labels, type Decision, type EvidenceJudge, type EvidenceVerdict } from "../guard";
+import { createReplyGate } from "../reply-gate";
 
 type Message = SessionStopEvent["messages"][number];
 type UserOptions = { synthetic?: boolean; attribution?: "user" | "agent"; timestamp?: number };
@@ -19,7 +20,7 @@ const custom = (value: string, attribution: "user" | "agent" = "user") => ({
 const summary = (role: "compactionSummary" | "branchSummary", summary: string, timestamp: number) => (
 	role === "compactionSummary" ? { role, summary, timestamp, tokensBefore: 10_000 } : { role, summary, timestamp, fromId: "previous" }
 ) satisfies Message;
-const assistant = (value: string, timestamp = 500) => ({ role: "assistant", content: [text(value)], timestamp }) as Message;
+const assistant = (value: string) => ({ role: "assistant", content: [text(value)] }) as Message;
 const call = (id: string, name: string, args: Record<string, string | boolean> = {}) => ({ role: "assistant", content: [{ type: "toolCall", id, name, arguments: args }] }) as Message;
 const result = (id: string, isError = false, details?: { serverName: string; mcpToolName: string }) => ({ role: "toolResult", toolCallId: id, isError, details }) as Message;
 const event = (messages: Message[], active = false): SessionStopEvent => ({
@@ -32,10 +33,9 @@ const verdict = (label: EvidenceVerdict): EvidenceJudge => async () => ({ kind: 
 function harness(judge: EvidenceJudge, deadlineMs?: number, secretSettings = Settings.isolated(), cwd = tmpdir()) {
 	const decisions: Decision[] = [];
 	const notifications: { message: string; level: string }[] = [];
-	const hidden: number[] = [];
 	const ctx = { ui: { notify: (message: string, level: string) => notifications.push({ message, level }) }, cwd } as ExtensionContext;
-	const handler = createEvidenceGuard(() => judge, async decision => { decisions.push(decision); }, timestamp => { hidden.push(timestamp); }, { deadlineMs, secretSettings });
-	return { decide: (input: SessionStopEvent) => handler(input, ctx), decisions, notifications, hidden };
+	const handler = createEvidenceGuard(() => judge, async decision => { decisions.push(decision); }, { deadlineMs, secretSettings });
+	return { decide: (input: SessionStopEvent) => handler(input, ctx), decisions, notifications };
 }
 
 export default async function verifyEvidenceGuard(): Promise<void> {
@@ -56,9 +56,9 @@ export default async function verifyEvidenceGuard(): Promise<void> {
 	}
 	for (const [label, expectedReason] of Object.entries({
 		PASS: undefined, NOT_FINISHED: undefined, NO_CHANGE: undefined,
-		MISSING: /RULES\.md.*Proof.*\*\*Completion list:\*\*.*same line/s,
-		PROXY: /RULES\.md.*Proof.*test.*observable result/s,
-		STALE: /RULES\.md.*Proof.*after the last change/s,
+		MISSING: /RULES\.md.*Proof.*\*\*Completion list:\*\*.*same line.*never sees.*every fact, question, risk and choice/s,
+		PROXY: /RULES\.md.*Proof.*test.*observable result.*never sees.*every fact, question, risk and choice/s,
+		STALE: /RULES\.md.*Proof.*after the last change.*never sees.*every fact, question, risk and choice/s,
 	}) as [EvidenceVerdict, RegExp | undefined][]) {
 		const trial = harness(verdict(label));
 		const decision = await trial.decide(event(changed));
@@ -97,7 +97,7 @@ export default async function verifyEvidenceGuard(): Promise<void> {
 		});
 		const first = await trial.decide(event(changed));
 		assert.equal(first?.decision, "block");
-		assert.equal(first?.reason, 'The evidence check failed: provider unavailable. If your reply reports finished work, give it a **Completion list:** per RULES.md "Proof", with the evidence for each item on the same line. If it asks a question or reports unfinished work, send it again unchanged.');
+		assert.equal(first?.reason, 'The evidence check failed: provider unavailable. If your reply reports finished work, give it a **Completion list:** per RULES.md "Proof", with the evidence for each item on the same line. If it asks a question or reports unfinished work, send it again unchanged. The user never sees a blocked reply, so your new reply must keep every fact, question, risk and choice from it.');
 		assert.equal(await trial.decide({ ...event(changed, true), turn_id: 14 }), undefined);
 		const later = [...changed, custom("Resume the work", "agent"), call("later", "edit"), result("later"), assistant("Done")];
 		assert.equal(judgeCalls, 1);
@@ -116,26 +116,43 @@ export default async function verifyEvidenceGuard(): Promise<void> {
 		assert.equal(trial.decisions[4]?.boundary_timestamp, 400);
 	}
 	{
-		const blocked = [...changed.slice(0, 3), assistant("Done", 501)];
-		const cases: [string, "MISSING" | "check_failed", Message[], number[]][] = [
-			["a rewrite after a MISSING block replaces the blocked reply", "MISSING", [...blocked, assistant("Done, with a completion list", 502)], [501]],
-			["a resend after a failed check replaces the blocked reply", "check_failed", [...blocked, assistant("Done", 502)], [501]],
-			["a new request keeps the blocked reply", "MISSING", [...blocked, user("Next task", { timestamp: 600 }), call("next", "edit"), result("next"), assistant("Next done", 601)], []],
-			["an empty follow-up keeps the blocked reply", "MISSING", [...blocked, assistant("", 502)], []],
-			["a stop with no new reply keeps the blocked reply", "MISSING", blocked, []],
-		];
-		for (const [description, first, next, expected] of cases) {
-			let judgeCalls = 0;
-			const trial = harness(async () => judgeCalls++ > 0
-				? { kind: "verdict", verdict: "PASS", model: "test model" }
-				: first === "check_failed"
-					? { kind: "check_failed", reason: "provider unavailable", retry: "none" }
-					: { kind: "verdict", verdict: first, model: "test model" });
-			assert.equal((await trial.decide(event(blocked)))?.decision, "block", description);
-			assert.deepEqual(trial.hidden, [], description);
-			await trial.decide({ ...event(next, true), turn_id: 14 });
-			assert.deepEqual(trial.hidden, expected, description);
+		type Reply = Pick<AssistantMessage, "timestamp" | "content" | "stopReason">;
+		const reply = (timestamp: number, stopReason?: AssistantMessage["stopReason"], withCall = false) => ({
+			timestamp, stopReason,
+			content: withCall ? [text("Next I read the file."), { type: "toolCall", id: "c", name: "read", arguments: {} }] : [text("Done")],
+		}) as Reply;
+		{
+			const gate = createReplyGate();
+			gate.goLive(1_000);
+			assert.equal(gate.hides(reply(1_001)), true, "a final reply is hidden while it streams");
+			assert.deepEqual(gate.ended(reply(1_001, "stop")), [], "a complete final reply waits for the stop checks");
+			assert.equal(gate.hides(reply(1_001, "stop")), true, "a complete final reply stays hidden until the run settles");
+			assert.deepEqual(gate.settle(), [1_001], "the run settles and releases the reply");
+			assert.equal(gate.hides(reply(1_001, "stop")), false, "a released reply shows");
 		}
+		{
+			const gate = createReplyGate();
+			gate.goLive(1_000);
+			gate.ended(reply(1_001, "stop"));
+			gate.reject(1_001);
+			assert.deepEqual(gate.settle(), [], "a rejected reply is not released when the run continues");
+			gate.ended(reply(1_002, "stop"));
+			assert.deepEqual(gate.settle(), [1_002], "the rewrite is released when the run settles");
+			assert.equal(gate.hides(reply(1_001, "stop")), true, "a rejected reply never shows");
+			assert.equal(gate.hides(reply(1_002, "stop")), false, "the rewrite shows");
+		}
+		{
+			const gate = createReplyGate();
+			gate.goLive(1_000);
+			assert.equal(gate.hides(reply(1_001, undefined, true)), false, "text shows once a tool call starts after it");
+			assert.deepEqual(gate.ended(reply(1_001, "toolUse", true)), [1_001], "a reply with a tool call is released when it ends");
+			assert.deepEqual(gate.ended(reply(1_002, "aborted")), [1_002], "a stopped reply is released when it ends");
+			assert.equal(gate.hides(reply(1_002, "aborted")), false, "a stopped reply shows");
+			assert.equal(gate.hides(reply(1_002, "error")), false, "a failed reply shows");
+			assert.deepEqual(gate.settle(), [], "nothing is left to release");
+			assert.equal(gate.hides(reply(999, "stop")), false, "a reply from before the session went live shows");
+		}
+		assert.equal(createReplyGate().hides(reply(1_001)), false, "a session that never goes live, such as a subagent, hides nothing");
 	}
 	{
 		const trial = harness(() => new Promise(() => {}), 5);
