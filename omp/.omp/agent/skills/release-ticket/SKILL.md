@@ -97,22 +97,24 @@ and delete each Zellij session with `zellij delete-session --force <name>`.
 
 The session that runs this skill often runs in the ticket's worktree and
 Zellij session (`$ZELLIJ_SESSION_NAME`). Deleting that Zellij session stops
-this session, and removing the worktree removes its working directory. So:
+this session before the user reads the final reply. Removing the worktree
+removes this session's working directory. So:
 
 - Do every other step first.
-- In the last tool call, remove the worktree and branch, read them back, and
-  start the Zellij deletion in the background with a delay. Then send the
-  final reply and make no more tool calls:
+- In the last tool call, remove the worktree and branch, and read them back.
+  Then start a background job that deletes the Zellij session after this OMP
+  process exits. Send the final reply and make no more tool calls:
 
   ```bash
   cd "$repo"
   git worktree remove "$worktree" && git branch -d "$branch"
   git worktree list | grep -ci "$id"; git branch --list "$branch"
-  setsid nohup bash -c "sleep 60; zellij delete-session --force '$ZELLIJ_SESSION_NAME'" >/dev/null 2>&1 &
+  omp_pid=$$; while [ "${omp_pid:-1}" -gt 1 ] && [ "$(ps -o comm= -p "$omp_pid")" != omp ]; do omp_pid=$(ps -o ppid= -p "$omp_pid" | tr -d ' '); done
+  setsid nohup bash -c "while kill -0 $omp_pid 2>/dev/null; do sleep 5; done; zellij delete-session --force '$ZELLIJ_SESSION_NAME'" >/dev/null 2>&1 &
   ```
 
 - In the reply, list the Zellij deletion as started, not done. Say that the
-  session closes in about one minute.
+  session is deleted when the user quits OMP.
 
 ## 6. Report
 
