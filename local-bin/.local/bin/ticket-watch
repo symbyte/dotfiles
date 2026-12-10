@@ -7,7 +7,8 @@ from pathlib import Path
 import re
 import subprocess
 import sys
-from datetime import datetime
+import tempfile
+from datetime import datetime, timezone
 
 USAGE = """Mark Herdr workspaces whose agent waits on someone other than Steven, and announce when it no longer does.
 
@@ -33,10 +34,14 @@ also named "ENG-5678 ⏸ ENG-1234", or "⏸ Daniel" without a ticket. The name c
 mark. Panes this script did not name keep their names.
 
 The agent checks its own waits only when this script wakes it, so it never polls. A wait has
-news when an ENG id in <who> closes, or when a Linear issue or GitHub pull request linked in
-the item closes or gets a reply from someone else after the wait started. Then this script
-sends the idle agent one prompt with "herdr agent prompt", once for each piece of news. A
-working or blocked agent gets the news at a later run."""
+news when an ENG id in <who> closes, when a Linear issue or GitHub pull request linked in the
+item closes, or when such a link or a linked Slack thread or DM gets a reply from someone else
+after the wait started. Then this script sends the idle agent one prompt with "herdr agent
+prompt", once for each piece of news. A working or blocked agent gets the news at a later run.
+
+Slack is read by a headless omp run with only the Slack MCP server. A per-run config allows
+only slack_read_thread and slack_read_channel and denies every Slack write tool, and the
+always-ask approval mode refuses any other tool, because print mode cannot ask. It never posts."""
 
 LINEAR_WORKSPACE = "codenta-ai"
 SOURCE = "user:ticket-watch"
@@ -49,6 +54,24 @@ MIRRORS = STATE_HOME / "omp-blockers"
 TICKET_ID = re.compile(r"\bENG-\d+\b", re.IGNORECASE)
 LINEAR_LINK = re.compile(r"https://linear\.app/[\w-]+/issue/(ENG-\d+)", re.IGNORECASE)
 PR_LINK = re.compile(r"https://github\.com/([\w.-]+/[\w.-]+)/pull/(\d+)")
+SLACK_LINK = re.compile(r"https://[\w-]+\.slack\.com/archives/([A-Z0-9]+)/p(\d{10})(\d{6})(?:\?\S*?thread_ts=(\d+\.\d+))?")
+SLACK_ME = "U0CHD4JH36G"
+SLACK_MODEL = "anthropic/claude-haiku-5-5:low"
+SLACK_READS = ["mcp__slack_read_thread", "mcp__slack_read_channel"]
+SLACK_WRITES = [
+    "mcp__slack_send_message", "mcp__slack_send_message_draft", "mcp__slack_schedule_message",
+    "mcp__slack_add_reaction", "mcp__slack_create_conversation", "mcp__slack_create_canvas",
+    "mcp__slack_update_canvas", "mcp__slack_create_list", "mcp__slack_update_list",
+    "mcp__slack_add_list_record", "mcp__slack_update_list_record", "mcp__slack_add_list_comment",
+    "mcp__slack_update_list_comment", "mcp__slack_get_file_upload_url", "mcp__slack_complete_file_upload",
+]
+SLACK_APPROVALS = "tools:\n  approval:\n" + "".join(
+    f"    {tool}: {'allow' if tool in SLACK_READS else 'deny'}\n" for tool in SLACK_READS + SLACK_WRITES
+)
+SLACK_READER = [
+    "omp", "-p", "--no-session", "--no-extensions", "--no-skills", "--no-rules", "--no-context-files",
+    "--no-lsp", "--no-title", "--only-mcp=slack", "--tools=", "--approval-mode=always-ask", "--model", SLACK_MODEL,
+]
 BLOCKERS_QUERY = """query($id: String!) { issue(id: $id) {
     inverseRelations(first: 100) { nodes { type issue { identifier state { name type } } } } } }"""
 ISSUE_QUERY = """query($id: String!) { issue(id: $id) { state { name type }
@@ -91,7 +114,39 @@ def references(wait):
     tickets = [ticket.upper() for ticket in TICKET_ID.findall(wait["on"])]
     links = [ticket.upper() for ticket in LINEAR_LINK.findall(wait["item"]) if ticket.upper() not in tickets]
     links += [f"{repo}#{number}" for repo, number in PR_LINK.findall(wait["item"])]
+    links += [f"Slack {channel} {thread or f'{seconds}.{micros}'}" for channel, seconds, micros, thread in SLACK_LINK.findall(wait["item"])]
     return tickets, links
+
+
+def slack_prompt(ref, oldest):
+    _, channel, ts = ref.split(" ")
+    calls = [f'mcp__slack_read_thread with channel_id "{channel}", message_ts "{ts}", oldest "{oldest}"']
+    if channel.startswith("D"):
+        calls.append(f'mcp__slack_read_channel with channel_id "{channel}", oldest "{oldest}"')
+    return (
+        "You only read Slack. Never post, react or change anything in Slack. "
+        f"Call {' and '.join(calls)}. Make no other tool call. "
+        'Then print exactly one line of JSON and nothing else: {"messages":[{"user":"<user id>","name":"<display name>","ts":"<Message TS>"}]}, '
+        "with one entry for each message the calls returned."
+    )
+
+
+def slack_activity(output, me):
+    for line in reversed(output.splitlines()):
+        try:
+            data = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(data, dict) and isinstance(data.get("messages"), list):
+            activity = []
+            for message in data["messages"]:
+                if message["user"] == me:
+                    continue
+                seconds, micros = message["ts"].split(".")
+                at = datetime.fromtimestamp(int(seconds), timezone.utc).replace(microsecond=int(micros[:6].ljust(6, "0")))
+                activity.append({"by": str(message["name"])[:60], "at": at.isoformat()})
+            return activity
+    raise ValueError(f"the Slack read printed no messages JSON: {output[-300:]!r}")
 
 
 def moment(text):
@@ -227,6 +282,17 @@ def pr_fact(link, me):
     return {"state": pr["state"], "closed": pr["state"] in ("MERGED", "CLOSED"), "activity": activity}
 
 
+def slack_fact(ref, oldest):
+    with tempfile.TemporaryDirectory() as directory:
+        approvals = Path(directory) / "slack-read-only.yml"
+        approvals.write_text(SLACK_APPROVALS)
+        result = subprocess.run(
+            [*SLACK_READER, "--config", str(approvals), slack_prompt(ref, oldest)],
+            check=True, cwd=directory, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=180,
+        )
+    return {"state": "open", "closed": False, "activity": slack_activity(result.stdout, SLACK_ME)}
+
+
 def session_of(session_path):
     return Path(session_path).stem.rsplit("_", 1)[-1] if session_path else None
 
@@ -286,11 +352,14 @@ def main():
                         continue
                     if TICKET_ID.fullmatch(ref):
                         facts[ref] = ticket_fact(ref)
+                    elif ref.startswith("Slack "):
+                        starts = [moment(other["since"]) for other in waits if other.get("since") and ref in references(other)[1]]
+                        facts[ref] = slack_fact(ref, f"{min(starts).timestamp():.6f}") if starts else {"state": "open", "closed": False, "activity": []}
                     else:
                         me = me or subprocess.run(["gh", "api", "user", "--jq", ".login"], check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True).stdout.strip()
                         facts[ref] = pr_fact(ref, me)
             todo_open, todo_closed = todo_blockers(waits, facts)
-        except (subprocess.CalledProcessError, json.JSONDecodeError, KeyError, TypeError) as error:
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired, ValueError, KeyError, TypeError) as error:
             detail = error.stderr.strip() if isinstance(error, subprocess.CalledProcessError) else repr(error)
             print(f"{subject} could not read blockers: {detail}", file=sys.stderr)
             failed.append(subject)

@@ -14,6 +14,9 @@ todo_blockers = WATCH["todo_blockers"]
 read_mirror = WATCH["read_mirror"]
 news_of = WATCH["news_of"]
 plan_wakes = WATCH["plan_wakes"]
+references = WATCH["references"]
+slack_activity = WATCH["slack_activity"]
+slack_prompt = WATCH["slack_prompt"]
 
 
 def relation(kind, identifier, state_type, state_name="Some State"):
@@ -160,6 +163,52 @@ class NewsOfTest(unittest.TestCase):
     def test_a_wait_without_a_start_time_reports_only_closed_links(self):
         facts = {"ENG-5788": fact("Assigned", activity=[{"by": "daniel_shimunov", "at": "2026-12-10T13:30:00Z"}])}
         self.assertIsNone(news_of(wait("Daniel", DANIEL_LINK, since=None), facts))
+
+
+SLACK_DM = "⏸ Waiting on Geof: Stripe access (https://codenta.slack.com/archives/D0CGUD0EZ7Z/p1796915237175519). Blocks: Work"
+SLACK_REPLY = "⏸ Waiting on Daniel: his answer https://codenta.slack.com/archives/C0ABC/p1796920000000100?thread_ts=1796915237.175519&cid=C0ABC. Blocks: Work"
+HEADLESS_OUTPUT = """Extension error (<todo.backend>): something unrelated
+Working...
+{"messages":[{"user":"U0CHD4JH36G","name":"Steven Chambers","ts":"1796915237.175519"},{"user":"U069W2QJ30Q","name":"Geof","ts":"1796918212.571249"}]}
+"""
+
+
+class SlackTest(unittest.TestCase):
+    def test_a_slack_link_names_its_thread(self):
+        self.assertEqual(references(wait("Geof", SLACK_DM)), ([], ["Slack D0CGUD0EZ7Z 1796915237.175519"]))
+
+    def test_a_link_to_a_reply_names_the_thread_it_belongs_to(self):
+        self.assertEqual(references(wait("Daniel", SLACK_REPLY)), ([], ["Slack C0ABC 1796915237.175519"]))
+
+    def test_the_headless_read_gives_messages_from_others_with_their_times(self):
+        self.assertEqual(slack_activity(HEADLESS_OUTPUT, "U0CHD4JH36G"), [{"by": "Geof", "at": "2026-12-10T15:56:52.571249+00:00"}])
+
+    def test_a_reply_from_someone_else_after_the_wait_started_is_news(self):
+        facts = {"Slack D0CGUD0EZ7Z 1796915237.175519": fact("open", activity=slack_activity(HEADLESS_OUTPUT, "U0CHD4JH36G"))}
+        self.assertEqual(
+            news_of(wait("Geof", SLACK_DM, since="2026-12-10T15:40:00.000Z"), facts),
+            "Slack D0CGUD0EZ7Z 1796915237.175519 has a new reply from Geof at 2026-12-10T15:56:52.571249+00:00",
+        )
+        self.assertIsNone(news_of(wait("Geof", SLACK_DM, since="2026-12-10T16:00:00.000Z"), facts))
+
+    def test_a_direct_message_also_reads_new_messages_outside_the_thread(self):
+        prompt = slack_prompt("Slack D0CGUD0EZ7Z 1796915237.175519", "1796917200.000000")
+        self.assertIn('mcp__slack_read_thread with channel_id "D0CGUD0EZ7Z", message_ts "1796915237.175519", oldest "1796917200.000000"', prompt)
+        self.assertIn('mcp__slack_read_channel with channel_id "D0CGUD0EZ7Z", oldest "1796917200.000000"', prompt)
+
+    def test_a_channel_reads_only_the_thread(self):
+        self.assertNotIn("mcp__slack_read_channel", slack_prompt("Slack C0ABC 1796915237.175519", "1796917200.000000"))
+
+    def test_unreadable_output_is_an_error_not_silence(self):
+        with self.assertRaises(ValueError):
+            slack_activity("Working...\nI could not read the thread.\n", "U0CHD4JH36G")
+
+    def test_the_headless_reader_may_only_read_slack(self):
+        rules = dict(line.strip().split(": ") for line in WATCH["SLACK_APPROVALS"].splitlines()[2:])
+        self.assertEqual({tool for tool, rule in rules.items() if rule == "allow"}, {"mcp__slack_read_thread", "mcp__slack_read_channel"})
+        self.assertIn("mcp__slack_send_message", rules)
+        self.assertEqual(set(rules.values()), {"allow", "deny"})
+        self.assertIn("--approval-mode=always-ask", WATCH["SLACK_READER"])
 
 
 def pane(status, waits, pane_id="w1:p1", session="01a2"):
