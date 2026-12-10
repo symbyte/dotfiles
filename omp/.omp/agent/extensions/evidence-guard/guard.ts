@@ -231,9 +231,9 @@ async function check(judge: EvidenceJudge, prepare: () => Evidence | Promise<Evi
 }
 
 type GuardOptions = { deadlineMs?: number; secretSettings?: Settings };
-type TurnState = { boundaryIndex: number; boundaryTimestamp: number | null; blocked: number; failed: boolean; lastModel: string | null };
+type TurnState = { boundaryIndex: number; boundaryTimestamp: number | null; blocked: number; failed: boolean; lastModel: string | null; blockedReply: number | null };
 
-export function createEvidenceGuard(createJudge: (ctx: ExtensionContext) => EvidenceJudge, report: (decision: Decision) => Promise<void>, { deadlineMs = 7_000, secretSettings = settings }: GuardOptions = {}) {
+export function createEvidenceGuard(createJudge: (ctx: ExtensionContext) => EvidenceJudge, report: (decision: Decision) => Promise<void>, hideReply: (timestamp: number, ctx: ExtensionContext) => void, { deadlineMs = 7_000, secretSettings = settings }: GuardOptions = {}) {
 	const turns = new Map<string, TurnState>();
 	return async (event: SessionStopEvent, ctx: ExtensionContext): Promise<SessionStopEventResult | undefined> => {
 		const boundary = turnBoundary(event.messages);
@@ -242,8 +242,13 @@ export function createEvidenceGuard(createJudge: (ctx: ExtensionContext) => Evid
 		const previous = turns.get(event.session_id);
 		const current = previous && previous.boundaryIndex === boundaryIndex && previous.boundaryTimestamp === boundaryTimestamp
 			? previous
-			: { boundaryIndex, boundaryTimestamp, blocked: 0, failed: false, lastModel: null };
+			: { boundaryIndex, boundaryTimestamp, blocked: 0, failed: false, lastModel: null, blockedReply: null };
 		if (current !== previous) turns.set(event.session_id, current);
+		const reply = event.last_assistant_message?.role === "assistant" ? event.last_assistant_message : undefined;
+		if (current.blockedReply !== null && reply && reply.timestamp !== current.blockedReply && textOf(reply.content).trim()) {
+			hideReply(current.blockedReply, ctx);
+		}
+		current.blockedReply = null;
 		const finish = async (label: DecisionLabel, model: string | null, reason?: string) => {
 			const cap_reached = Boolean(reason && current.blocked >= blockCap);
 			const decision = reason && !cap_reached ? "blocked" : "allowed";
@@ -251,6 +256,7 @@ export function createEvidenceGuard(createJudge: (ctx: ExtensionContext) => Evid
 				current.blocked++;
 				current.failed = label === "check_failed";
 				current.lastModel = model;
+				current.blockedReply = reply?.timestamp ?? null;
 			}
 			try {
 				await report({ session_id: event.session_id, boundary_timestamp: boundaryTimestamp, label, model, decision, cap_reached });

@@ -19,7 +19,7 @@ const custom = (value: string, attribution: "user" | "agent" = "user") => ({
 const summary = (role: "compactionSummary" | "branchSummary", summary: string, timestamp: number) => (
 	role === "compactionSummary" ? { role, summary, timestamp, tokensBefore: 10_000 } : { role, summary, timestamp, fromId: "previous" }
 ) satisfies Message;
-const assistant = (value: string) => ({ role: "assistant", content: [text(value)] }) as Message;
+const assistant = (value: string, timestamp = 500) => ({ role: "assistant", content: [text(value)], timestamp }) as Message;
 const call = (id: string, name: string, args: Record<string, string | boolean> = {}) => ({ role: "assistant", content: [{ type: "toolCall", id, name, arguments: args }] }) as Message;
 const result = (id: string, isError = false, details?: { serverName: string; mcpToolName: string }) => ({ role: "toolResult", toolCallId: id, isError, details }) as Message;
 const event = (messages: Message[], active = false): SessionStopEvent => ({
@@ -32,9 +32,10 @@ const verdict = (label: EvidenceVerdict): EvidenceJudge => async () => ({ kind: 
 function harness(judge: EvidenceJudge, deadlineMs?: number, secretSettings = Settings.isolated(), cwd = tmpdir()) {
 	const decisions: Decision[] = [];
 	const notifications: { message: string; level: string }[] = [];
+	const hidden: number[] = [];
 	const ctx = { ui: { notify: (message: string, level: string) => notifications.push({ message, level }) }, cwd } as ExtensionContext;
-	const handler = createEvidenceGuard(() => judge, async decision => { decisions.push(decision); }, { deadlineMs, secretSettings });
-	return { decide: (input: SessionStopEvent) => handler(input, ctx), decisions, notifications };
+	const handler = createEvidenceGuard(() => judge, async decision => { decisions.push(decision); }, timestamp => { hidden.push(timestamp); }, { deadlineMs, secretSettings });
+	return { decide: (input: SessionStopEvent) => handler(input, ctx), decisions, notifications, hidden };
 }
 
 export default async function verifyEvidenceGuard(): Promise<void> {
@@ -113,6 +114,28 @@ export default async function verifyEvidenceGuard(): Promise<void> {
 		assert.equal(judgeCalls, 4);
 		assert.equal(trial.decisions[3]?.boundary_timestamp, 300);
 		assert.equal(trial.decisions[4]?.boundary_timestamp, 400);
+	}
+	{
+		const blocked = [...changed.slice(0, 3), assistant("Done", 501)];
+		const cases: [string, "MISSING" | "check_failed", Message[], number[]][] = [
+			["a rewrite after a MISSING block replaces the blocked reply", "MISSING", [...blocked, assistant("Done, with a completion list", 502)], [501]],
+			["a resend after a failed check replaces the blocked reply", "check_failed", [...blocked, assistant("Done", 502)], [501]],
+			["a new request keeps the blocked reply", "MISSING", [...blocked, user("Next task", { timestamp: 600 }), call("next", "edit"), result("next"), assistant("Next done", 601)], []],
+			["an empty follow-up keeps the blocked reply", "MISSING", [...blocked, assistant("", 502)], []],
+			["a stop with no new reply keeps the blocked reply", "MISSING", blocked, []],
+		];
+		for (const [description, first, next, expected] of cases) {
+			let judgeCalls = 0;
+			const trial = harness(async () => judgeCalls++ > 0
+				? { kind: "verdict", verdict: "PASS", model: "test model" }
+				: first === "check_failed"
+					? { kind: "check_failed", reason: "provider unavailable", retry: "none" }
+					: { kind: "verdict", verdict: first, model: "test model" });
+			assert.equal((await trial.decide(event(blocked)))?.decision, "block", description);
+			assert.deepEqual(trial.hidden, [], description);
+			await trial.decide({ ...event(next, true), turn_id: 14 });
+			assert.deepEqual(trial.hidden, expected, description);
+		}
 	}
 	{
 		const trial = harness(() => new Promise(() => {}), 5);

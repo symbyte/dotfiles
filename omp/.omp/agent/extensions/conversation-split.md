@@ -106,6 +106,14 @@ OMP does not expose a public extension hook for these rows. This extension wraps
 
 Search matches literal text in the displayed body of the current file or message. It ignores case unless the query contains an uppercase letter. It previews matches as you type and wraps at the ends. The extension hooks the review model's `key()` and `frame()` methods through the same terminal painter that the rendering extension uses.
 
+## Replies the evidence guard replaces
+
+`evidence-guard/index.ts` hides a reply that the evidence guard blocked once the agent sends a new reply for the same request. Only the new reply stays in the transcript and in the conversation pane. The guard warning stays in the activity pane.
+
+- The blocked reply stays visible while the agent reworks it. If you send a new request before the new reply, the blocked reply stays.
+- `config.yml` sets `extensionRenderers.assistantText: true`, because the hiding needs it. This setting turns off the smooth-streaming typing reveal for all replies.
+- The session, `/export` and the model context keep the blocked reply. A resumed session shows it again.
+
 ## Verification
 
 Run these checks with the installed OMP 19.4.9 executable and Delta 0.18.2. Re-run them after an upgrade. The host checks load the actual terminal painters or extension APIs without sending a model request.

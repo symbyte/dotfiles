@@ -13,5 +13,10 @@ async function appendDecision(decision: Decision) {
 }
 
 export default function registerEvidenceGuard(pi: ExtensionAPI): void {
-	pi.on("session_stop", createEvidenceGuard(ctx => createModelJudge(ctx, instructions, labels), appendDecision));
+	const replaced = new Set<number>();
+	pi.registerAssistantTextRenderer(({ message }) => replaced.has(message.timestamp) ? "" : undefined);
+	pi.on("session_stop", createEvidenceGuard(ctx => createModelJudge(ctx, instructions, labels), appendDecision, (timestamp, ctx) => {
+		replaced.add(timestamp);
+		ctx.ui?.rerenderMessage(timestamp);
+	}));
 }
