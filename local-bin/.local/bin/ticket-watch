@@ -56,7 +56,7 @@ LINEAR_LINK = re.compile(r"https://linear\.app/[\w-]+/issue/(ENG-\d+)", re.IGNOR
 PR_LINK = re.compile(r"https://github\.com/([\w.-]+/[\w.-]+)/pull/(\d+)")
 SLACK_LINK = re.compile(r"https://[\w-]+\.slack\.com/archives/([A-Z0-9]+)/p(\d{10})(\d{6})(?:\?\S*?thread_ts=(\d+\.\d+))?")
 SLACK_ME = "U0CHD4JH36G"
-SLACK_MODEL = "openai-codex/gpt-6.2-astra:low"
+SLACK_MODEL = "openai-codex/gpt-6-luna:low"
 SLACK_READS = ["mcp__slack_read_thread", "mcp__slack_read_channel"]
 SLACK_WRITES = [
     "mcp__slack_send_message", "mcp__slack_send_message_draft", "mcp__slack_schedule_message",
