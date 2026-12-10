@@ -1,5 +1,7 @@
-import { describe, expect, test } from "bun:test";
-import { delegationRefusal } from "../gate.ts";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { backgroundWriteRefusal, delegationRefusal } from "../gate.ts";
 
 describe("the top-level session cannot change code", () => {
 	test("a hashline edit to a TypeScript file is refused, naming the file", () => {
@@ -54,6 +56,53 @@ describe("the top-level session can still write meta files", () => {
 
 	test("tools that do not write files are not refused", () => {
 		expect(delegationRefusal("main", "read", { path: "src/a.ts" })).toBeUndefined();
+	});
+});
+
+describe("brief output in a kickoff session", () => {
+	const homeState = join(homedir(), ".local", "state");
+	let previousStateHome: string | undefined;
+
+	beforeEach(() => {
+		previousStateHome = process.env.XDG_STATE_HOME;
+		delete process.env.XDG_STATE_HOME;
+	});
+
+	afterEach(() => {
+		if (previousStateHome === undefined) delete process.env.XDG_STATE_HOME;
+		else process.env.XDG_STATE_HOME = previousStateHome;
+	});
+
+	test.each([
+		["an absolute brief HTML path", join(homeState, "brief", "ENG-1.html")],
+		["a home-relative brief HTML path", "~/.local/state/brief/ENG-1.html"],
+		["a nested brief HTML path relative to the working directory", "brief/nested/ENG-1.html"],
+	])("allows a write to %s", (_case, path) => {
+		expect(delegationRefusal("main", "write", { path, content: "" }, homeState)).toBeUndefined();
+	});
+
+	test.each([
+		["HTML in another state folder", join(homeState, "other", "x.html")],
+		["HTML in a sibling folder with the same prefix", join(homeState, "brief-old", "x.html")],
+		["HTML reached by traversing out of the brief folder", `${homeState}/brief/../other/x.html`],
+	])("still refuses a write to %s", (_case, path) => {
+		expect(delegationRefusal("main", "write", { path, content: "" }, homeState)).toContain(`change to ${path} was refused`);
+	});
+
+	test("XDG_STATE_HOME moves the brief exemption out of the default state folder", () => {
+		process.env.XDG_STATE_HOME = join(homedir(), "custom-state");
+		const customPage = join(process.env.XDG_STATE_HOME, "brief", "ENG-1.html");
+		const defaultPage = join(homeState, "brief", "ENG-1.html");
+		expect(delegationRefusal("main", "write", { path: customPage, content: "" })).toBeUndefined();
+		expect(delegationRefusal("main", "write", { path: defaultPage, content: "" })).toContain(`change to ${defaultPage} was refused`);
+	});
+
+	test("allows a background Bash redirection to a brief page", () => {
+		expect(backgroundWriteRefusal("bash", { command: "printf x > ~/.local/state/brief/ENG-1.html", async: true }, homeState)).toBeUndefined();
+	});
+
+	test("still refuses a background Bash redirection to a similarly named sibling folder", () => {
+		expect(backgroundWriteRefusal("bash", { command: "printf x > brief-old/x.html", async: true }, homeState)).toContain("change to brief-old/x.html was refused");
 	});
 });
 

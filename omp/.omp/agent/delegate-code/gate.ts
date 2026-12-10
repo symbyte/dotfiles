@@ -1,6 +1,6 @@
 import { closeSync, fstatSync, openSync, readSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, extname, join, resolve } from "node:path";
+import { basename, extname, join, resolve, sep } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import type { SessionEntry } from "@oh-my-pi/pi-coding-agent/session/session-entries";
 import { editedPaths } from "../session-baseline/tracker.ts";
@@ -36,6 +36,9 @@ export const canBeScript = (path: string): boolean => extname(path) === "" && !m
 export const hasShebang = (bytes: Uint8Array): boolean => bytes[0] === 35 && bytes[1] === 33;
 
 const absolute = (cwd: string, path: string): string => path.startsWith("~/") ? join(homedir(), path.slice(2)) : resolve(cwd, path);
+const briefPathPrefix = (cwd: string): string =>
+	resolve(cwd, process.env.XDG_STATE_HOME || join(homedir(), ".local", "state"), "brief") + sep;
+
 const isScript = (path: string): boolean => {
 	const stat = statSync(path, { throwIfNoEntry: false });
 	if (!stat?.isFile() || (stat.mode & 0o111) === 0) return false;
@@ -71,11 +74,14 @@ const patchScripts = (patch: string): Set<string> => {
 export const codeTargets = (toolName: string, input: ToolInput, cwd = process.cwd()): string[] => {
 	const patch = toolName === "edit" ? toolText(input, "input") : undefined;
 	let newScripts: Set<string> | undefined;
+	let briefPrefix: string | undefined;
 	return editedPaths(toolName, input).filter(path => {
-		if (isCodeExtension(path)) return true;
-		const scriptTarget = canBeScript(path);
-		if (toolName !== "ast_edit" && !scriptTarget) return false;
+		const codeTarget = isCodeExtension(path);
+		const scriptTarget = !codeTarget && canBeScript(path);
+		if (!codeTarget && toolName !== "ast_edit" && !scriptTarget) return false;
 		const fullPath = absolute(cwd, path);
+		if (fullPath.startsWith(briefPrefix ??= briefPathPrefix(cwd))) return false;
+		if (codeTarget) return true;
 		if (scriptTarget) {
 			if (toolName === "write" && scriptContent.test(toolText(input, "content") ?? "")) return true;
 			if (patch !== undefined && (newScripts ??= patchScripts(patch)).has(path)) return true;
@@ -90,7 +96,7 @@ export const codeTargets = (toolName: string, input: ToolInput, cwd = process.cw
 const guidance = "Spawn an `implementer` with a spec instead: the goal, the files it may change, and the checks to run.";
 
 const refusal = (paths: readonly string[]): string =>
-	`In a kickoff session, the top-level session plans and delegates; code changes go to \`implementer\` subagents (~/.omp/agent/AGENTS.md), so this change to ${paths.join(", ")} was refused. ${guidance} That includes fixes the comment or React effect checks ask for. Code files are ${codeExtensions} and executable extensionless scripts with a shebang. Markdown, text, ${configuration}, and internal URLs such as local:// stay writable here.`;
+	`In a kickoff session, the top-level session plans and delegates; code changes go to \`implementer\` subagents (~/.omp/agent/AGENTS.md), so this change to ${paths.join(", ")} was refused. ${guidance} That includes fixes the comment or React effect checks ask for. Code files are ${codeExtensions} and executable extensionless scripts with a shebang. Markdown, text, ${configuration}, brief pages under ~/.local/state/brief (or $XDG_STATE_HOME/brief when set), and internal URLs such as local:// stay writable here.`;
 
 export const delegationRefusal = (agent: "main" | "sub", toolName: string, input: ToolInput, cwd?: string): string | undefined => {
 	const targets = agent === "main" ? codeTargets(toolName, input, cwd) : [];
@@ -130,7 +136,13 @@ export const backgroundWriteRefusal = (toolName: string, input: ToolInput, cwd: 
 	const command = toolText(input, "command");
 	if (command === undefined) return;
 	if (input.async !== true && !toolText(input, "name")?.trim() && !toolText(input, "notify")?.trim()) return;
-	const paths = bashWriteTargets(command).filter(path => isCodeExtension(path) || (canBeScript(path) && isScript(absolute(cwd, path))));
+	let briefPrefix: string | undefined;
+	const paths = bashWriteTargets(command).filter(path => {
+		const codeTarget = isCodeExtension(path);
+		if (!codeTarget && !canBeScript(path)) return false;
+		const fullPath = absolute(cwd, path);
+		return !fullPath.startsWith(briefPrefix ??= briefPathPrefix(cwd)) && (codeTarget || isScript(fullPath));
+	});
 	return paths.length === 0 ? undefined : refusal([...new Set(paths)]);
 };
 
