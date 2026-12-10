@@ -12,9 +12,15 @@ export type JudgeVerdict = "ANSWERED" | "NOT_ANSWERED" | "DISMISSED";
 export type JudgeResult = ModelJudgeResult<JudgeVerdict>;
 export type Judge = ModelJudge<Evidence, JudgeVerdict>;
 
-const prefix = "🔴 Blocker for Steven:";
+const kinds = [
+	{ kind: "steven", tag: "🔴 Blocker for Steven:", form: "🔴 Blocker for Steven: <question>. Blocks: <exact text of the blocked task>", waitsOn: "Steven" },
+	{ kind: "others", tag: "⏸ Waiting on", form: "⏸ Waiting on <who>: <what you wait for>. Blocks: <exact text of the blocked task>", waitsOn: "someone else" },
+] as const;
+type Kind = (typeof kinds)[number]["kind"] | "plain";
+const prefix = kinds[0].tag;
 const waitForm = /^⏸ Waiting on ([^:]+): \S/u;
-const blockerWord = /(?<![\p{L}\p{M}\p{N}\p{Pc}])blockers?(?![\p{L}\p{M}\p{N}\p{Pc}])/iu;
+const blocks = / Blocks: \S/u;
+const tagLike = /^(?:\p{Extended_Pictographic}|(?:blocker|blocked|wait|waiting|ask steven|question for steven)(?![\p{L}\p{M}\p{N}\p{Pc}]))/iu;
 const open = (status: string) => status === "pending" || status === "in_progress";
 const checkDeadlineMs = 7_000;
 const todoPhases = type({ name: "string", tasks: type({ content: "string", status: "'pending' | 'in_progress' | 'completed' | 'abandoned'" }).array() }).array();
@@ -27,12 +33,17 @@ function taskLabel(content: string) {
 	return `“${sanitizeText(content).replace(/\s+/g, " ").trim()}”`;
 }
 
-function newMalformedBlocker({ previous, next }: TodoBackendChange) {
+function kindOf(content: string): Kind | undefined {
+	const tagged = kinds.find(({ tag }) => content.startsWith(tag));
+	if (tagged) return blocks.test(content) && (tagged.kind !== "others" || waitForm.test(content)) ? tagged.kind : undefined;
+	return tagLike.test(content) ? undefined : "plain";
+}
+
+function newMalformedItem({ previous, next }: TodoBackendChange) {
 	let previousText: Set<string> | undefined;
 	for (const { tasks } of next) {
 		for (const { content } of tasks) {
-			if (content.startsWith(prefix) || waitForm.test(content)) continue;
-			if (!content.startsWith("⏸") && !blockerWord.test(content)) continue;
+			if (kindOf(content) !== undefined) continue;
 			if (!previousText) {
 				previousText = new Set<string>();
 				for (const phase of previous) {
@@ -129,9 +140,9 @@ export function createBlockerBackend(createJudge: (ctx: ExtensionContext) => Jud
 			await rename(`${file}.tmp`, file);
 		},
 		async apply(change, ctx) {
-			const malformed = newMalformedBlocker(change);
+			const malformed = newMalformedItem(change);
 			if (malformed !== undefined) {
-				const reason = `Rewrite ${taskLabel(malformed)}. If it waits on Steven, write ${prefix} <question>. Blocks: <exact text of the blocked task>. If it waits on someone else, write ⏸ Waiting on <who>: <what you wait for>. Blocks: <exact text of the blocked task>. If it waits on nobody, reword it without the word "blocker".`;
+				const reason = `Rewrite ${taskLabel(malformed)}. ${kinds.map(({ waitsOn, form }) => `If it waits on ${waitsOn}, write ${form}.`).join(" ")} If it waits on nobody, write it as a plain task that starts with neither an emoji nor a wait word such as "Blocked" or "Waiting".`;
 				ctx.ui?.notify(reason, "warning");
 				return { block: true, reason };
 			}

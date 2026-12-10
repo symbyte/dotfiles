@@ -10,8 +10,8 @@ import { createBlockerBackend, type Judge, type JudgeResult, type JudgeVerdict }
 import { blockerJudge } from "../index";
 
 type Task = TodoBackendChange["previous"][number]["tasks"][number];
-const license = "🔴 Blocker for Steven: Which license?";
-const migration = "🔴 Blocker for Steven: When do we migrate?";
+const license = "🔴 Blocker for Steven: Which license? Blocks: Publish the package";
+const migration = "🔴 Blocker for Steven: When do we migrate? Blocks: Run the migration";
 const ticketWait = "⏸ Waiting on ENG-6062: the per-group carrier choice merges. Blocks: Build the dismiss pop-up";
 const replyWait = "⏸ Waiting on Daniel: his reply on the card text. Blocks: Write the card text";
 const task = (content: string, status: Task["status"] = "pending"): Task => ({ content, status });
@@ -106,7 +106,7 @@ async function expectPrefixRefusal(content: string, change: TodoBackendChange = 
 	assert.ok(result?.reason?.includes(`“${content}”`), "The refusal quotes the task");
 	assert.ok(result?.reason?.includes("🔴 Blocker for Steven: <question>. Blocks: <exact text of the blocked task>"), "The refusal provides the rewrite format");
 	assert.ok(result?.reason?.includes("⏸ Waiting on <who>: <what you wait for>. Blocks: <exact text of the blocked task>"), "The refusal provides the format for a wait on someone else");
-	assert.ok(result?.reason?.includes('without the word "blocker"'), "The refusal explains how to reword a task that waits on nobody");
+	assert.ok(result?.reason?.includes("If it waits on nobody"), "The refusal explains how to write a task that waits on nobody");
 }
 
 const cases = {
@@ -118,8 +118,24 @@ const cases = {
 		await expectPrefixRefusal("🔴 blocker for Steven: X");
 	},
 	async prefixProse() {
-		await expectPrefixRefusal("Fix the build blocker in CI");
-		await expectPrefixRefusal("List the BLOCKERS.");
+		const app = harness([]);
+		const plain = [
+			"Fix the build blocker in CI", "List the BLOCKERS.",
+			"Accept external waits and mirror open blockers in blocker-guard",
+			"Batch blocker lookup into the view query in next",
+			"Design the evidence hook: session_stop gate plus a blocker-guard style model judge",
+			"Recover the pre-edit Blockers bullets from the 2026-12-09 session transcript",
+			"Review the subagent's Blockers-rule edit to the codenta-daily-status skill",
+		];
+		const result = await app.apply({ op: "init", previous: phases(), next: phases(...plain.map(content => task(content))) });
+		assert.equal(result?.block, undefined, "A plain task may name blockers in its text");
+	},
+	async kindTags() {
+		for (const content of [
+			"Wait for Daniel's reply", "Waiting on ENG-6062 to merge", "Blocked on the deploy", "Ask Steven which license",
+			"Question for Steven: which license?", "🔴 Blocker for Steven: Which license?",
+			"⏸ Waiting on Daniel: his reply", "📌 Pin the release notes",
+		]) await expectPrefixRefusal(content);
 	},
 	async prefixChanged() {
 		const content = "Blocker for Steven: X";
@@ -317,7 +333,7 @@ const cases = {
 			snapshot([], "view"), user("Also update the README"),
 		], async ({ messages }) => verdict(messages.join("|") === "Use MIT|Also update the README" ? "ANSWERED" : "NOT_ANSWERED"));
 		assert.notEqual((await app.apply(remove))?.block, true, "Assistant text and non-ask tool output are excluded");
-		assert.deepEqual(app.calls, [{ question: "Which license?", messages: ["Use MIT", "Also update the README"] }]);
+		assert.deepEqual(app.calls, [{ question: "Which license? Blocks: Publish the package", messages: ["Use MIT", "Also update the README"] }]);
 		assert.equal(app.notices[0]?.[1], "info");
 	},
 	async reopened() {
@@ -328,17 +344,17 @@ const cases = {
 				manual(task(license)), user("Continue other work"),
 			], async ({ messages }) => verdict(messages.some(text => text.includes("MIT")) ? "ANSWERED" : "NOT_ANSWERED"));
 			assert.equal((await app.apply(remove))?.block, true, `A blocker reopened after ${status ?? "removal"} must not borrow its old answer`);
-			assert.deepEqual(app.calls, [{ question: "Which license?", messages: ["Continue other work"] }]);
+			assert.deepEqual(app.calls, [{ question: "Which license? Blocks: Publish the package", messages: ["Continue other work"] }]);
 		}
 	},
 	async channels() {
 		const app = harness([snapshot([task(license)]), ask("GPL from timeout", true), ask("GPL from failed tool", false, true), ask("   "), ask("Yes"), skill("agent argument", "agent"), skill("", "user"), skill("Choose MIT", "user")]);
 		assert.notEqual((await app.apply(remove))?.block, true);
-		assert.deepEqual(app.calls, [{ question: "Which license?", messages: ["Ask form question: Which license?\nSteven’s answer: Yes", "Choose MIT"] }], "Only submitted ask answers and user skill arguments count");
+		assert.deepEqual(app.calls, [{ question: "Which license? Blocks: Publish the package", messages: ["Ask form question: Which license?\nSteven’s answer: Yes", "Choose MIT"] }], "Only submitted ask answers and user skill arguments count");
 	},
 	async batch() {
 		const app = harness([snapshot([task(license)]), user("MIT"), snapshot([task(license), task(migration)], "append"), user("Not sure when yet")], async ({ question, messages }) => {
-			if (question === "Which license?") return messages.includes("MIT") ? verdict("ANSWERED") : failed("The first reply was left out");
+			if (question === "Which license? Blocks: Publish the package") return messages.includes("MIT") ? verdict("ANSWERED") : failed("The first reply was left out");
 			return messages.includes("MIT") ? failed("The second blocker saw an old reply") : verdict("NOT_ANSWERED");
 		});
 		const both = await app.apply({ op: "drop", previous: phases(task(license), task(migration)), next: phases(task(license, "abandoned"), task(migration, "abandoned")) });
