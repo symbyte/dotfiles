@@ -1,0 +1,162 @@
+#!/usr/bin/env python3
+
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+USAGE = """Mark Herdr workspaces whose Linear ticket waits on another ticket, and announce when it no longer does.
+
+For each Herdr pane, the ticket is the ENG id in the git branch of the pane's directory.
+A ticket waits while one of its "blocked by" tickets is open. A blocker closes when its
+Linear state is completed (merged and after), canceled or duplicate.
+
+The token $parked on the pane and on its workspace reads "⏸ ENG-1234" while the ticket
+waits. When the last blocker of a waiting ticket closes, it reads "▶ unblocked" and a
+Herdr notification shows once. The mark clears when the agent in that ticket's pane is
+next seen working. Cron runs this every hour; nothing runs in the waiting pane itself."""
+
+LINEAR_WORKSPACE = "codenta-ai"
+SOURCE = "user:ticket-watch"
+TOKEN = "parked"
+CLOSED_STATE_TYPES = {"completed", "canceled", "duplicate"}
+BRANCH_TICKET = re.compile(r"(?:^|/)eng-(\d+)(?!\d)", re.IGNORECASE)
+MEMORY = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state") / "ticket-watch.json"
+BLOCKERS_QUERY = """query($id: String!) { issue(id: $id) {
+    inverseRelations(first: 100) { nodes { type issue { identifier state { name type } } } } } }"""
+
+
+def ticket_of_branch(branch):
+    match = BRANCH_TICKET.search(branch)
+    return f"ENG-{match.group(1)}" if match else None
+
+
+def split_blockers(relations):
+    open_blockers, closed_blockers = [], []
+    for node in relations:
+        if node["type"] != "blocks":
+            continue
+        issue = node["issue"]
+        blocker = {"id": issue["identifier"], "state": issue["state"]["name"]}
+        (closed_blockers if issue["state"]["type"] in CLOSED_STATE_TYPES else open_blockers).append(blocker)
+    return open_blockers, closed_blockers
+
+
+def decide(open_blockers, closed_blockers, remembered, working):
+    if open_blockers:
+        return "⏸ " + " ".join(blocker["id"] for blocker in open_blockers), False, {"notified": False}
+    if remembered is None or not closed_blockers or working:
+        return None, False, None
+    return "▶ unblocked", not remembered["notified"], {"notified": True}
+
+
+def herdr(*args):
+    result = subprocess.run(["herdr", *args], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    if result.returncode != 0:
+        sys.exit(f"herdr {' '.join(args)} failed: {(result.stderr or result.stdout).strip()}")
+    return json.loads(result.stdout) if result.stdout.strip() else None
+
+
+def branch_of(directory):
+    result = subprocess.run(
+        ["git", "-C", directory, "branch", "--show-current"],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        text=True,
+    )
+    return result.stdout.strip() if result.returncode == 0 else ""
+
+
+def blocker_relations(ticket):
+    result = subprocess.run(
+        ["linear", "--workspace", LINEAR_WORKSPACE, "--no-input", "api", "--variable", f"id={ticket}", BLOCKERS_QUERY],
+        check=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        env={**os.environ, "LINEAR_IGNORE_ENV_FILE": "1"},
+    )
+    return json.loads(result.stdout)["data"]["issue"]["inverseRelations"]["nodes"]
+
+
+def set_token(kind, target, value):
+    change = ["--token", f"{TOKEN}={value}"] if value else ["--clear-token", TOKEN]
+    herdr(kind, "report-metadata", target, "--source", SOURCE, *change)
+
+
+def load_memory():
+    try:
+        return json.loads(MEMORY.read_text())
+    except FileNotFoundError:
+        return {}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=USAGE, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("-n", "--dry-run", action="store_true", help="print each decision without writing to Herdr or the memory file")
+    dry_run = parser.parse_args().dry_run
+
+    panes = herdr("pane", "list")["result"]["panes"]
+    branches = {}
+    panes_by_ticket = {}
+    for pane in panes:
+        directory = pane.get("cwd")
+        if directory not in branches:
+            branches[directory] = branch_of(directory) if directory else ""
+        ticket = ticket_of_branch(branches[directory])
+        pane["ticket"] = ticket
+        if ticket:
+            panes_by_ticket.setdefault(ticket, []).append(pane)
+
+    memory = load_memory()
+    next_memory = {}
+    tokens = {}
+    failed = []
+    for ticket, ticket_panes in sorted(panes_by_ticket.items()):
+        try:
+            open_blockers, closed_blockers = split_blockers(blocker_relations(ticket))
+        except (subprocess.CalledProcessError, json.JSONDecodeError, KeyError, TypeError) as error:
+            detail = error.stderr.strip() if isinstance(error, subprocess.CalledProcessError) else repr(error)
+            print(f"{ticket} could not read blockers: {detail}", file=sys.stderr)
+            failed.append(ticket)
+            if ticket in memory:
+                next_memory[ticket] = memory[ticket]
+            continue
+        working = any(pane.get("agent_status") == "working" for pane in ticket_panes)
+        token, notify, entry = decide(open_blockers, closed_blockers, memory.get(ticket), working)
+        tokens[ticket] = token
+        if entry is not None:
+            next_memory[ticket] = entry
+        print(f"{ticket} {token or 'not parked'}")
+        if notify:
+            body = "; ".join(f"{blocker['id']} {blocker['state']}" for blocker in closed_blockers)
+            print(f"{ticket} notify: {body}")
+            if not dry_run:
+                herdr("notification", "show", f"{ticket} unblocked", "--body", body, "--sound", "request")
+
+    if dry_run:
+        return 1 if failed else 0
+
+    tickets_by_workspace = {}
+    for pane in panes:
+        if pane["ticket"] in failed:
+            continue
+        set_token("pane", pane["pane_id"], tokens.get(pane["ticket"]))
+        if pane["ticket"]:
+            tickets_by_workspace.setdefault(pane["workspace_id"], set()).add(pane["ticket"])
+    for workspace in {pane["workspace_id"] for pane in panes}:
+        tickets = tickets_by_workspace.get(workspace, set())
+        if tickets & set(failed):
+            continue
+        set_token("workspace", workspace, tokens.get(next(iter(tickets))) if len(tickets) == 1 else None)
+
+    MEMORY.parent.mkdir(parents=True, exist_ok=True)
+    MEMORY.write_text(json.dumps(next_memory, indent=2, sort_keys=True) + "\n")
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

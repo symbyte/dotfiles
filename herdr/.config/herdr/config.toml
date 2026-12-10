@@ -7,6 +7,19 @@ auto_switch = false
 [ui.toast]
 delivery = "system"
 
+[ui.sidebar.spaces]
+rows = [
+  ["state_icon", "workspace"],
+  ["branch", "git_status"],
+  [{ token = "$parked", rules = [{ starts_with = "⏸", fg = "#7f849c" }, { starts_with = "▶", fg = "#a6e3a1", bold = true }] }],
+]
+
+[ui.sidebar.agents]
+rows = [
+  ["state_icon", "machine", "workspace", "tab"],
+  ["agent", { token = "$parked", rules = [{ starts_with = "⏸", fg = "#7f849c" }, { starts_with = "▶", fg = "#a6e3a1", bold = true }] }],
+]
+
 # Direct shortcuts only, matching the Zellij Alt keys where an action exists in both.
 # Herdr cannot disable prefix mode, so the prefix sits on F20, which nothing sends,
 # and every prefix default is unbound ("") so the help screen lists one key per action.
