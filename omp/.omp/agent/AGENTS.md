@@ -190,6 +190,14 @@
   one started last. To use a given Chrome, pass its relay URL (the `relay`
   field of its pages in `browser.targets()`) as `app`, and check the page shows
   the expected account before acting.
+- In codenta-web, most dev test accounts share one dev default password:
+  `alice@example.com`, the bot role accounts, and the fixture users that a
+  ticket made on dev (for example `sales-qa-eng5596@example.com`). Find it in
+  codenta-web `.claude/skills/playwright-cli/SKILL.md`, section "Codenta
+  environments". Try it before you ask me for a password or a reset. The
+  exceptions are the pool accounts `eng-test@` and `qa-test@`: their passwords
+  are in 1Password (`TESTING.md`). Never write a password in this file,
+  because the dotfiles are public.
 
 ## Browser cleanup
 
