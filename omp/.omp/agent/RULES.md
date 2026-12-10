@@ -149,21 +149,28 @@ ones that pin mutable contracts".
 
 ## Proof
 
-- Give each fact in a reply or a hand-off its proof. The proof is the
-  command and what it printed, or the file and line.
+- Give each fact in a reply or a hand-off its proof, next to the fact. The
+  proof is the command and what it printed, or the file and line.
 - Check each fact in this turn, after your last change to what it describes.
   A memory, a note, a hand-off or your own earlier reply is not proof.
 - If you cannot prove a fact, check it first. If no tool can check it, do
   not state it. Ask me for what you need to check it. A subagent names that
   need in its hand-off.
-- A message that reports a task as finished must hold evidence for each
-  result of the task that someone can observe. Put it under the bold label
-  **Evidence:**. For each result, the evidence:
+- A message that reports a task as finished must hold a completion list
+  under the bold label **Completion list:**. The list names each thing the
+  task requires, from my request or the ticket, one item for each. It does
+  not list the steps you took.
+- Write each item as a checkbox, a short name in bold, and its evidence on
+  the same line. Example: `- [x] **Fails over the pin:** after I added 3
+  comment lines, the check printed "3 over its pin (420)", exit 1.`
+- Do not put the evidence in a separate section. Keep each item to one or
+  two lines.
+- For each item, the evidence:
   - shows the observed value itself: quoted output, a response body, a query
     result, a log line, or a path or link to a screenshot or file;
   - names where it was observed: the URL, command, query or record;
-  - comes from after the last change to that result.
-- What counts as evidence for each kind of result:
+  - comes from after the last change to that item.
+- What counts as evidence for each kind of item:
   - a page or UI state: a screenshot path, and the exact text or value it
     shows;
   - an API call or a command: the command, its exit code and the relevant
@@ -173,10 +180,10 @@ ones that pin mutable contracts".
   - a sent message (Slack, Linear, GitHub): a link to the posted item, read
     back after posting;
   - a change in AWS: a describe or get call that shows the new state.
-- A test that passes is evidence about the test, not about the result.
-- If a result cannot be observed, list it under **Evidence:** as a gap and
-  say what would close it.
-- A message without this evidence is a status update, not a finished task.
+- A test that passes is evidence about the test, not about the item.
+- If an item is not done, or you cannot observe it, leave it unchecked:
+  `- [ ]`. Say on the same line what is missing and what would close it.
+- A message without this list is a status update, not a finished task.
 
 ## AWS
 

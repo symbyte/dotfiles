@@ -55,7 +55,7 @@ export default async function verifyEvidenceGuard(): Promise<void> {
 	}
 	for (const [label, expectedReason] of Object.entries({
 		PASS: undefined, NOT_FINISHED: undefined, NO_CHANGE: undefined,
-		MISSING: /RULES\.md.*Proof.*observable result.*Evidence:/s,
+		MISSING: /RULES\.md.*Proof.*\*\*Completion list:\*\*.*same line/s,
 		PROXY: /RULES\.md.*Proof.*test.*observable result/s,
 		STALE: /RULES\.md.*Proof.*after the last change/s,
 	}) as [EvidenceVerdict, RegExp | undefined][]) {
@@ -96,7 +96,7 @@ export default async function verifyEvidenceGuard(): Promise<void> {
 		});
 		const first = await trial.decide(event(changed));
 		assert.equal(first?.decision, "block");
-		assert.equal(first?.reason, 'The evidence check failed: provider unavailable. If your reply reports finished work, add an **Evidence:** section per RULES.md "Proof". If it asks a question or reports unfinished work, send it again unchanged.');
+		assert.equal(first?.reason, 'The evidence check failed: provider unavailable. If your reply reports finished work, give it a **Completion list:** per RULES.md "Proof", with the evidence for each item on the same line. If it asks a question or reports unfinished work, send it again unchanged.');
 		assert.equal(await trial.decide({ ...event(changed, true), turn_id: 14 }), undefined);
 		const later = [...changed, custom("Resume the work", "agent"), call("later", "edit"), result("later"), assistant("Done")];
 		assert.equal(judgeCalls, 1);
@@ -118,7 +118,7 @@ export default async function verifyEvidenceGuard(): Promise<void> {
 		const trial = harness(() => new Promise(() => {}), 5);
 		const first = await trial.decide(event(changed));
 		assert.equal(first?.decision, "block");
-		assert.match(first?.reason ?? "", /timed out.*\*\*Evidence:\*\*/s);
+		assert.match(first?.reason ?? "", /timed out.*\*\*Completion list:\*\*/s);
 		assert.equal(await trial.decide(event(changed, true)), undefined);
 	}
 	{

@@ -190,11 +190,13 @@ the user asks for it.
 
 ## 6. Report
 
-- A table of the selected tickets: the id, the title, the tab id and the
-  agent name.
+- **Completion list:** one item for each selected ticket, with its evidence
+  on the same line, per RULES.md "Proof":
+  `- [x] **<ID> <title>, tab <tab id>, agent <name>:** <its line from
+  herdr tab list --workspace "$ws">; <the agent start result>; <the line
+  from agent read that shows step 1 work>.` If a run did not start, leave
+  its item unchecked and say what failed.
 - A table of the dropped tickets: the id and the reason, from steps 1 to 3.
-- **Evidence:** `herdr tab list --workspace "$ws"`, the `agent start` result
-  for each run, and the line from each `agent read` that shows step 1 work.
 - **Risks:** `next` finds started work only by Zellij session and Herdr
   workspace label, not by tab. It can start a second run on a ticket that has
   a tab here, if the ticket is in its Linear view.

@@ -45,13 +45,14 @@
      my answer: what it blocks or changes, and why you cannot decide it
      yourself. Ask only what tools, code and docs cannot answer; decide the
      rest and list it under **My choices**.
-  2. The answer or the result.
+  2. The answer or the result. For a finished task, the result is the
+     **Completion list:** that RULES.md "Proof" asks for: each thing the
+     task requires, with its evidence on the same line.
   3. For each decision: what the thing is and where it lives, what it does
      now, the evidence, each option with its cost, and your recommendation.
   4. These labeled lists, each started on a new line with its bold label:
-     - **Evidence:** for a finished task, the evidence that RULES.md "Proof"
-       asks for, and each gap.
-     - **Not done:** work that is not done, committed, posted or pushed.
+     - **Not done:** work that is not done, committed, posted or pushed, and
+       is not already an unchecked item in the completion list.
      - **Risks:** each risk, and when it applies.
      - **Failed steps:** each failed step and its workaround.
      - **My choices:** each choice you made for me without asking.
