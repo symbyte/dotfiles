@@ -43,8 +43,8 @@ Read representative code and follow its patterns.
 - Use a rebase-based Git workflow; do not create merge commits. Update feature
   branches by fetching and rebasing onto the upstream base branch, including
   in linked worktrees. Do not invoke update helpers that merge or move to
-  another branch. If rebasing published commits requires a force-push, ask
-  first and use `--force-with-lease`, never plain `--force`.
+  another branch. If rebasing published commits requires a force-push, push
+  without asking and use `--force-with-lease`, never plain `--force`.
 
 Keep personal preferences at user scope. Keep repository-specific boundaries,
 commands, and architectural decisions in the repository.
