@@ -356,7 +356,7 @@ class ManualHoldTest(unittest.TestCase):
                 main.__globals__, STATE_HOME=state_home, MEMORY=memory, MIRRORS=mirrors,
                 herdr=herdr, branch_of=lambda _: "eng-5788-prep-seat", linear_issue=linear_issue,
             ):
-                self.assertEqual(run(), ["ENG-5788 ⏸ Daniel ENG-6062", "w1:p1 name ENG-5788 ⏸ Daniel ENG-6062"])
+                self.assertEqual(run(), ["ENG-5788 ⏸ Daniel · ENG-6062", "w1:p1 name ENG-5788 ⏸ Daniel · ENG-6062"])
 
                 state_type, state_name = "completed", "Done"
                 wake = f"w1:p1 wake: - “{waiting['item']}”: ENG-6062 is Done"

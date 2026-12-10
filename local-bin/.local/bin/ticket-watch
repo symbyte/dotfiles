@@ -213,11 +213,13 @@ def read_mirror(directory, session_path):
     return bool(mirror["steven"]), mirror["others"]
 
 
-def decide(open_blockers, closed_blockers, remembered, working, waiting_on_steven=False):
+def decide(open_blockers, closed_blockers, remembered, working, waiting_on_steven=False, hold_names=()):
     if waiting_on_steven:
         return None, False, remembered
     if open_blockers:
-        return "⏸ " + " ".join(blocker["id"] for blocker in open_blockers), False, {"notified": False}
+        held = " ".join(hold_names)
+        blocked = " ".join(blocker["id"] for blocker in open_blockers if blocker["id"] not in hold_names)
+        return "⏸ " + " · ".join(filter(None, (held, blocked))), False, {"notified": False}
     if remembered is None or not closed_blockers or working:
         return None, False, None
     return "▶ unblocked", not remembered["notified"], {"notified": True}
@@ -420,12 +422,13 @@ def main():
             if subject in remembered_waits:
                 next_waits[subject] = remembered_waits[subject]
             continue
-        open_blockers = {name: {"id": name, "state": "waiting"} for name in holds.get(ticket, ())}
+        hold_names = dict.fromkeys(holds.get(ticket, ()))
+        open_blockers = {name: {"id": name, "state": "waiting"} for name in hold_names}
         for blocker in relation_open + todo_open:
             open_blockers[blocker["id"]] = blocker
         closed_blockers = list({blocker["id"]: blocker for blocker in relation_closed + todo_closed if blocker["id"] not in open_blockers}.values())
         working = any(pane.get("agent_status") == "working" for pane in subject_panes)
-        token, notify, entry = decide(open_blockers.values(), closed_blockers, remembered_waits.get(subject), working, waiting_on_steven)
+        token, notify, entry = decide(open_blockers.values(), closed_blockers, remembered_waits.get(subject), working, waiting_on_steven, hold_names)
         tokens[subject] = token
         if entry is not None:
             next_waits[subject] = entry
