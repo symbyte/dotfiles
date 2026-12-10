@@ -1,3 +1,5 @@
+import { mkdir, rename, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import type { ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import type { TodoBackendChange, TodoBackendDefinition } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/types";
 import type { SessionEntry } from "@oh-my-pi/pi-coding-agent/session/session-entries";
@@ -11,7 +13,9 @@ export type JudgeResult = ModelJudgeResult<JudgeVerdict>;
 export type Judge = ModelJudge<Evidence, JudgeVerdict>;
 
 const prefix = "🔴 Blocker for Steven:";
+const waitForm = /^⏸ Waiting on ([^:]+): \S/u;
 const blockerWord = /(?<![\p{L}\p{M}\p{N}\p{Pc}])blockers?(?![\p{L}\p{M}\p{N}\p{Pc}])/iu;
+const open = (status: string) => status === "pending" || status === "in_progress";
 const checkDeadlineMs = 7_000;
 const todoPhases = type({ name: "string", tasks: type({ content: "string", status: "'pending' | 'in_progress' | 'completed' | 'abandoned'" }).array() }).array();
 const askAnswers = type({ "timedOut?": "boolean", answers: type({ question: "string", answer: "string" }).array() });
@@ -26,7 +30,8 @@ function newMalformedBlocker({ previous, next }: TodoBackendChange) {
 	let previousText: Set<string> | undefined;
 	for (const { tasks } of next) {
 		for (const { content } of tasks) {
-			if (content.startsWith(prefix) || !blockerWord.test(content)) continue;
+			if (content.startsWith(prefix) || waitForm.test(content)) continue;
+			if (!content.startsWith("⏸") && !blockerWord.test(content)) continue;
 			if (!previousText) {
 				previousText = new Set<string>();
 				for (const phase of previous) {
@@ -42,7 +47,7 @@ function openBlockerCounts(phases: TodoBackendChange["previous"]) {
 	const counts = new Map<string, number>();
 	for (const { tasks } of phases) {
 		for (const { content, status } of tasks) {
-			if (!content.startsWith(prefix) || (status !== "pending" && status !== "in_progress")) continue;
+			if (!content.startsWith(prefix) || !open(status)) continue;
 			counts.set(content, (counts.get(content) ?? 0) + 1);
 		}
 	}
@@ -98,16 +103,31 @@ function operatorText(entry: SessionEntry) {
 	return (Array.isArray(content) ? content.flatMap(part => part.type === "text" ? [part.text] : []).join("\n") : content).trim();
 }
 
-export function createBlockerBackend(createJudge: (ctx: ExtensionContext) => Judge): TodoBackendDefinition {
+export function createBlockerBackend(createJudge: (ctx: ExtensionContext) => Judge, mirrorDir: string): TodoBackendDefinition {
 	return {
 		id: "blocker-guard",
 		label: "Steven’s blocker guard",
-		description: "Check Steven’s replies before the agent closes a blocker",
-		replace() {},
+		description: "Check Steven’s replies before the agent closes a blocker, and mirror open blockers and waits for ticket-watch",
+		async replace(phases, ctx) {
+			const steven: string[] = [];
+			const others: { on: string; item: string }[] = [];
+			for (const { tasks } of phases) {
+				for (const { content, status } of tasks) {
+					if (!open(status)) continue;
+					if (content.startsWith(prefix)) steven.push(content);
+					const on = waitForm.exec(content)?.[1];
+					if (on) others.push({ on: on.trim(), item: content });
+				}
+			}
+			const file = join(mirrorDir, `${ctx.sessionManager.getSessionId()}.json`);
+			await mkdir(mirrorDir, { recursive: true });
+			await writeFile(`${file}.tmp`, `${JSON.stringify({ steven, others }, null, 2)}\n`);
+			await rename(`${file}.tmp`, file);
+		},
 		async apply(change, ctx) {
 			const malformed = newMalformedBlocker(change);
 			if (malformed !== undefined) {
-				const reason = `Rewrite ${taskLabel(malformed)} as ${prefix} <question>. Blocks: <exact text of the blocked task>. If it is not a question for Steven, reword it without the word "blocker".`;
+				const reason = `Rewrite ${taskLabel(malformed)}. If it waits on Steven, write ${prefix} <question>. Blocks: <exact text of the blocked task>. If it waits on someone else, write ⏸ Waiting on <who>: <what you wait for>. Blocks: <exact text of the blocked task>. If it waits on nobody, reword it without the word "blocker".`;
 				ctx.ui?.notify(reason, "warning");
 				return { block: true, reason };
 			}

@@ -84,6 +84,17 @@
   it is not important because I did not mention it.
 - A subagent cannot ask me. It names each blocker in its hand-off, and the
   top-level session adds it to the todo list.
+- If work waits on someone other than me, add it to the todo list as a
+  wait: another ticket, a review, or a reply from a person. Write it as
+  `⏸ Waiting on <who>: <what you wait for>. Blocks: <exact text of the
+  blocked task>`. For a ticket, write its ENG id as `<who>`, so
+  `ticket-watch` can follow its state on Linear. Put it before the blocked
+  task, as for a blocker.
+- A wait is not a question for me. If you need my decision as well, add a
+  `🔴 Blocker for Steven` for it. While a blocker for me is open, Herdr
+  shows no wait mark for the session.
+- Mark a wait done when you see the thing happen yourself: the ticket closed
+  or the reply came. Remove it when I say that it does not apply.
 
 ## Linear access
 
@@ -115,15 +126,18 @@
 
 - If a ticket cannot go on until another ticket is done, the other ticket
   must be on Linear as "blocked by". If it is not, ask me before you add it.
+  Also add a `⏸ Waiting on ENG-NNNN` wait to the todo list.
 - Then end the turn and leave the workspace open. Do not start a timer, a
   background job or a sleep loop to check the blocker: Herdr then shows the
   workspace as working.
-- `ticket-watch` runs from cron every hour. While a blocker is open, it marks
-  the Herdr workspace `⏸ ENG-NNNN` and names the agent's pane
-  `ENG-MMMM ⏸ ENG-NNNN`, which the Goto picker shows. When the last blocker
-  closes, the mark becomes `▶ unblocked` and a notification shows. A blocker
-  closes when its Linear state is completed (merged or later), canceled or
-  duplicate. Do not rename a pane while `ticket-watch` has named it.
+- `ticket-watch` runs from cron every hour. It reads the "blocked by"
+  tickets on Linear and the open waits in the todo list. While one is open,
+  it marks the Herdr workspace `⏸ <who>` and names the agent's pane
+  `ENG-MMMM ⏸ <who>`, which the Goto picker shows. When the last one closes,
+  the mark becomes `▶ unblocked` and a notification shows. A ticket closes
+  when its Linear state is completed (merged or later), canceled or
+  duplicate. A wait on a person closes only when you mark it done. Do not
+  rename a pane while `ticket-watch` has named it.
 - When I come back to a ticket that waited, read its blockers and all its
   comments again before you go on.
 

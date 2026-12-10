@@ -1,4 +1,6 @@
+import json
 import runpy
+import tempfile
 from pathlib import Path
 import unittest
 
@@ -8,6 +10,8 @@ ticket_of_branch = WATCH["ticket_of_branch"]
 split_blockers = WATCH["split_blockers"]
 decide = WATCH["decide"]
 plan_renames = WATCH["plan_renames"]
+todo_blockers = WATCH["todo_blockers"]
+read_mirror = WATCH["read_mirror"]
 
 
 def relation(kind, identifier, state_type, state_name="Some State"):
@@ -82,6 +86,52 @@ class DecideTest(unittest.TestCase):
 
     def test_a_parked_ticket_stays_parked_while_its_agent_works(self):
         self.assertEqual(decide(OPEN, [], None, working=True), ("⏸ ENG-6062", False, {"notified": False}))
+
+    def test_a_question_for_steven_hides_the_mark_while_it_is_open(self):
+        self.assertEqual(
+            decide(OPEN, [], {"notified": False}, working=False, waiting_on_steven=True),
+            (None, False, {"notified": False}),
+        )
+
+    def test_the_mark_comes_back_once_steven_answers(self):
+        self.assertEqual(decide(OPEN, [], {"notified": False}, working=False, waiting_on_steven=False), ("⏸ ENG-6062", False, {"notified": False}))
+
+
+def wait(on):
+    return {"on": on, "item": f"⏸ Waiting on {on}: something. Blocks: Work"}
+
+
+class TodoBlockersTest(unittest.TestCase):
+    def test_a_wait_on_a_ticket_follows_the_ticket_state_on_linear(self):
+        states = {"ENG-6062": {"state": "Assigned", "type": "unstarted"}, "ENG-5994": {"state": "Verified in Dev", "type": "completed"}}
+        self.assertEqual(
+            todo_blockers([wait("ENG-6062"), wait("ENG-5994")], states),
+            ([{"id": "ENG-6062", "state": "Assigned"}], [{"id": "ENG-5994", "state": "Verified in Dev"}]),
+        )
+
+    def test_a_wait_on_a_person_stays_open_under_their_name_until_the_agent_closes_it(self):
+        self.assertEqual(todo_blockers([wait("Daniel")], {}), ([{"id": "Daniel", "state": "waiting"}], []))
+
+    def test_a_wait_naming_two_tickets_waits_on_each(self):
+        states = {"ENG-6062": {"state": "Assigned", "type": "unstarted"}, "ENG-6063": {"state": "Canceled", "type": "canceled"}}
+        self.assertEqual(
+            todo_blockers([wait("ENG-6062 and ENG-6063")], states),
+            ([{"id": "ENG-6062", "state": "Assigned"}], [{"id": "ENG-6063", "state": "Canceled"}]),
+        )
+
+
+class ReadMirrorTest(unittest.TestCase):
+    def test_the_mirror_of_a_pane_session_gives_its_questions_and_waits(self):
+        with tempfile.TemporaryDirectory() as directory:
+            session = "/home/u/.omp/agent/sessions/-tmp/2026-12-09T15-39-38-207Z_01a25b75-d35f.jsonl"
+            mirror = {"steven": ["🔴 Blocker for Steven: Which license?"], "others": [wait("ENG-6062")]}
+            (Path(directory) / "01a25b75-d35f.json").write_text(json.dumps(mirror))
+            self.assertEqual(read_mirror(Path(directory), session), (True, [wait("ENG-6062")]))
+
+    def test_a_session_without_a_mirror_waits_on_nobody(self):
+        with tempfile.TemporaryDirectory() as directory:
+            self.assertEqual(read_mirror(Path(directory), "/sessions/-tmp/2026-12-09T15-39-38-207Z_01a2.jsonl"), (False, []))
+            self.assertEqual(read_mirror(Path(directory), None), (False, []))
 
 
 class PlanRenamesTest(unittest.TestCase):

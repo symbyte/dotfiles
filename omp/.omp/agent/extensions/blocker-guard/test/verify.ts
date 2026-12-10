@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { AssistantMessage, Context } from "@oh-my-pi/pi-ai";
 import type { ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import type { TodoBackendChange } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/types";
@@ -9,6 +12,8 @@ import { blockerJudge } from "../index";
 type Task = TodoBackendChange["previous"][number]["tasks"][number];
 const license = "🔴 Blocker for Steven: Which license?";
 const migration = "🔴 Blocker for Steven: When do we migrate?";
+const ticketWait = "⏸ Waiting on ENG-6062: the per-group carrier choice merges. Blocks: Build the dismiss pop-up";
+const replyWait = "⏸ Waiting on Daniel: his reply on the card text. Blocks: Write the card text";
 const task = (content: string, status: Task["status"] = "pending"): Task => ({ content, status });
 const phases = (...tasks: Task[]): TodoBackendChange["previous"] => [{ name: "Work", tasks }];
 const verdict = (value: JudgeVerdict, model = "Opus 5.5"): JudgeResult => ({ kind: "verdict", verdict: value, model });
@@ -88,7 +93,7 @@ function harness(branch: SessionEntry[], judge: Judge = async () => verdict("ANS
 	const { apply } = createBlockerBackend(() => (evidence, signal, budget) => {
 		calls.push(evidence);
 		return judge(evidence, signal, budget);
-	});
+	}, join(tmpdir(), "blocker-guard-unused"));
 	assert.ok(apply);
 	return { apply: (change: TodoBackendChange) => apply(change, context as ExtensionContext), notices, calls };
 }
@@ -100,7 +105,8 @@ async function expectPrefixRefusal(content: string, change: TodoBackendChange = 
 	assert.equal(result?.block, true, `Refuse the malformed task: ${content}`);
 	assert.ok(result?.reason?.includes(`“${content}”`), "The refusal quotes the task");
 	assert.ok(result?.reason?.includes("🔴 Blocker for Steven: <question>. Blocks: <exact text of the blocked task>"), "The refusal provides the rewrite format");
-	assert.ok(result?.reason?.includes('without the word "blocker"'), "The refusal explains how to reword a task that is not for Steven");
+	assert.ok(result?.reason?.includes("⏸ Waiting on <who>: <what you wait for>. Blocks: <exact text of the blocked task>"), "The refusal provides the format for a wait on someone else");
+	assert.ok(result?.reason?.includes('without the word "blocker"'), "The refusal explains how to reword a task that waits on nobody");
 }
 
 const cases = {
@@ -247,6 +253,51 @@ const cases = {
 		const moved = harness([]);
 		assert.notEqual((await moved.apply({ op: "init", previous: phases(task(license, "in_progress")), next: [{ name: "Moved", tasks: [task(license)] }] }))?.block, true);
 		assert.deepEqual(moved.calls, [], "Moving an open blocker leaves the guard idle");
+	},
+	async waitFormat() {
+		const app = harness([]);
+		const result = await app.apply({ op: "append", previous: phases(), next: phases(task(ticketWait), task(replyWait)) });
+		assert.notEqual(result?.block, true, "A wait on someone else in the right form is accepted");
+		assert.deepEqual(app.calls, [], "A new wait does not call the judge");
+		await expectPrefixRefusal("⏸ Waiting on ENG-6062 to merge");
+		await expectPrefixRefusal("⏸ waiting for Daniel: his reply");
+	},
+	async waitCloses() {
+		const closes = [
+			{ op: "done", next: phases(task(ticketWait, "completed")) },
+			{ op: "drop", next: phases(task(ticketWait, "abandoned")) },
+			{ op: "rm", next: phases() },
+		] as const;
+		for (const { op, next } of closes) {
+			const app = harness([snapshot([task(ticketWait)])], async () => verdict("NOT_ANSWERED"));
+			const result = await app.apply({ op, previous: phases(task(ticketWait)), next });
+			assert.notEqual(result?.block, true, `${op} closes a wait on someone else without an answer from Steven`);
+			assert.deepEqual(app.calls, [], `${op} of a wait does not call the judge`);
+		}
+	},
+	async waitRelabel() {
+		const relabeled = "⏸ Waiting on Legal: Which license?. Blocks: Publish";
+		const app = harness([snapshot([task(license)]), user("Continue other work")], async () => verdict("NOT_ANSWERED"));
+		const result = await app.apply({ op: "init", previous: phases(task(license)), next: phases(task(relabeled)) });
+		assert.equal(result?.block, true, "Turning a question for Steven into a wait on someone else still needs his answer");
+		assert.match(result?.reason ?? "", /Which license\?.*still unanswered/);
+	},
+	async mirror() {
+		const dir = await mkdtemp(join(tmpdir(), "blocker-guard-mirror-"));
+		try {
+			const backend = createBlockerBackend(() => async () => verdict("ANSWERED"), dir);
+			const context = { sessionManager: { getSessionId: () => "01a2-session" } } as ExtensionContext;
+			const file = join(dir, "01a2-session.json");
+			await backend.replace([
+				{ name: "Work", tasks: [task(license), task(ticketWait, "in_progress"), task("Regular")] },
+				{ name: "Later", tasks: [task(replyWait, "completed"), task(migration, "abandoned")] },
+			], context);
+			assert.deepEqual(JSON.parse(await readFile(file, "utf8")), { steven: [license], others: [{ on: "ENG-6062", item: ticketWait }] }, "Only open blockers and waits are mirrored, each in its kind");
+			await backend.replace(phases(task(ticketWait, "completed")), context);
+			assert.deepEqual(JSON.parse(await readFile(file, "utf8")), { steven: [], others: [] }, "Closing the last wait empties the mirror");
+		} finally {
+			await rm(dir, { recursive: true, force: true });
+		}
 	},
 	async history() {
 		const app = harness([

@@ -1,3 +1,5 @@
+import { homedir } from "node:os";
+import { join } from "node:path";
 import type { completeSimple } from "@oh-my-pi/pi-ai";
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import { createModelJudge } from "../../model-judge/judge";
@@ -18,5 +20,6 @@ export function blockerJudge(ctx: ExtensionContext, complete?: typeof completeSi
 }
 
 export default function registerBlockerGuard(pi: Pick<ExtensionAPI, "registerTodoBackend">): void {
-	pi.registerTodoBackend(createBlockerBackend(blockerJudge));
+	const stateHome = process.env.XDG_STATE_HOME || join(homedir(), ".local", "state");
+	pi.registerTodoBackend(createBlockerBackend(blockerJudge, join(stateHome, "omp-blockers")));
 }
