@@ -156,6 +156,9 @@ ones that pin mutable contracts".
 - If you cannot prove a fact, check it first. If no tool can check it, do
   not state it. Ask me for what you need to check it. A subagent names that
   need in its hand-off.
+- To say that something does not exist, or that nothing is new, read all
+  of the output. A `head`, a `tail`, a line limit or a `first:N` query does
+  not prove an absence.
 - A message that reports a task as finished must hold a completion list
   under the bold label **Completion list:**. The list names each thing the
   task requires, from my request or the ticket, one item for each. It does
