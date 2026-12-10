@@ -251,6 +251,20 @@ export default async function verifyEvidenceGuard(): Promise<void> {
 		assert.equal(await trial.decide(event([...changed, custom("Read-only skill"), call("read", "read"), assistant("Done")])), undefined);
 		assert.equal(trial.decisions[1]?.label, "NO_CHANGE");
 	}
+	for (const [description, reply, expected] of [
+		["a bare label is the verdict", "NOT_FINISHED", "NOT_FINISHED"],
+		["a label on the last line after an explanation is the verdict", "The final message asks the user three questions before running the verification. It does not claim the work is finished.\n\nNOT_FINISHED", "NOT_FINISHED"],
+		["a label only inside a sentence is no verdict", "This is not PASS because the completion list is missing.", undefined],
+	] as const) {
+		const credentials = {
+			models: { resolve: () => ({ provider: "anthropic", id: "claude-opus-5-5" }) },
+			modelRegistry: { getApiKey: async () => "test-credential" },
+			sessionManager: { getSessionId: () => "verify" },
+		} as ExtensionContext;
+		const judge = createModelJudge(credentials, instructions, labels, async () => ({ role: "assistant", content: [text(reply)], stopReason: "stop" }) as AssistantMessage);
+		const outcome = await judge({}, new AbortController().signal, { deadlineAt: performance.now() + 5_000, reportModel: () => {} });
+		assert.equal(outcome.kind === "verdict" ? outcome.verdict : undefined, expected, description);
+	}
 	{
 		const cwd = await mkdtemp(join(tmpdir(), "omp-evidence-secret-verify-"));
 		const fixture = 'secret-fixture-"quoted"-\\-value';

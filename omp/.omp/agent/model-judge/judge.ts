@@ -70,7 +70,8 @@ function modelJudge<Verdict extends string>(ctx: ExtensionContext, route: JudgeM
 				return failure(reason, quota ? "usage-limit" : signal.aborted ? "none" : "same-model");
 			}
 			const text = result.content.flatMap(part => part.type === "text" ? [part.text] : []).join("").trim();
-			const verdict = labels.find(label => label === text);
+			const lastLine = text.slice(text.lastIndexOf("\n") + 1).trim();
+			const verdict = labels.find(label => label === lastLine);
 			if (verdict !== undefined) return { kind: "verdict", verdict, model: route.label };
 			return failure(`${route.label} did not return a valid verdict`, "same-model");
 		} catch (error) {
