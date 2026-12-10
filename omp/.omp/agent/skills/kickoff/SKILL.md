@@ -22,6 +22,12 @@ brief and then starts the work with the skill they choose.
   pull request that nobody wanted. A wrong brief costs one read.
 - Each failed check cites its evidence: a quote from the ticket or a comment,
   a `path:line`, a pull request, or a command and its output.
+- An open question that applies only under a condition ("if the dry run finds
+  any") does not fail Ready or No ruling by itself. Check the condition with
+  data and quote the result in the check's line. The check fails only if the
+  data shows that the condition holds now, or if you cannot check it.
+- Do not report that the work waits on a person unless the ticket or a
+  comment shows an open question that blocks the work now.
 
 ## 1. Read the ticket
 
@@ -42,10 +48,10 @@ one-shot does not wait for.
 
 | Check         | The ticket passes when                                                                                                                                                                                                                     |
 | ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Ready         | Its status and owner pass one-shot step 1. Its project, if any, is In Progress. No open ticket blocks it. The description has no placeholder ("TBD", "to be decided"). No comment holds an open question that changes the work.            |
+| Ready         | Its status and owner pass one-shot step 1. Its project, if any, is In Progress. No open ticket blocks it. The description has no placeholder ("TBD", "to be decided"). No comment holds an open question that changes the work now; for a question open only under a condition, see the rule above. |
 | Not done      | No merged pull request for the ticket ships the change, and the code does not already do what the ticket asks.                                                                                                                             |
 | Clear outcome | Each expected result is stated so that a test or a named check can prove it. A bug states the wrong behaviour and the expected behaviour, and has a way to reproduce it or recorded evidence (a log line, a row, a capture).              |
-| No ruling     | No product, clinical or design decision is open. A "CPO agent draft" comment is not a ruling. Each customer-visible change is fully specified in the ticket: the copy, the condition it shows under, and where it goes.                  |
+| No ruling     | No product, clinical or design decision is open now; for a decision open only under a condition, see the rule above. A "CPO agent draft" comment is not a ruling. Each customer-visible change is fully specified in the ticket: the copy, the condition it shows under, and where it goes. |
 | Premise holds | What the ticket says about the code or the data agrees with what you read.                                                                                                                                                                |
 | One change    | The work is one coherent change in one pull request, about 500 changed lines or fewer with its tests. It needs no sequence of pull requests or deploys, no backfill in prod, no extraction from a large file first, and no turn-on ticket. |
 | Not research  | The ticket is a bug, a feature or a chore. It is not a spike, an RFC or an investigation.                                                                                                                                                  |
