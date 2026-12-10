@@ -7,6 +7,7 @@ WATCH = runpy.run_path(str(Path(__file__).resolve().parents[1] / "local-bin/.loc
 ticket_of_branch = WATCH["ticket_of_branch"]
 split_blockers = WATCH["split_blockers"]
 decide = WATCH["decide"]
+plan_renames = WATCH["plan_renames"]
 
 
 def relation(kind, identifier, state_type, state_name="Some State"):
@@ -81,6 +82,34 @@ class DecideTest(unittest.TestCase):
 
     def test_a_parked_ticket_stays_parked_while_its_agent_works(self):
         self.assertEqual(decide(OPEN, [], None, working=True), ("⏸ ENG-6062", False, {"notified": False}))
+
+
+class PlanRenamesTest(unittest.TestCase):
+    def test_a_parked_pane_is_named_once_with_its_mark(self):
+        desired = {"w1:p1": "ENG-5788 ⏸ ENG-6062"}
+        renames, named = plan_renames(desired, {}, kept=set())
+        self.assertEqual(renames, {"w1:p1": "ENG-5788 ⏸ ENG-6062"})
+        self.assertEqual(plan_renames(desired, named, kept=set()), ({}, named))
+
+    def test_a_changed_mark_renames_the_pane_again(self):
+        renames, named = plan_renames({"w1:p1": "ENG-5788 ▶ unblocked"}, {"w1:p1": "ENG-5788 ⏸ ENG-6062"}, kept=set())
+        self.assertEqual(renames, {"w1:p1": "ENG-5788 ▶ unblocked"})
+        self.assertEqual(named, {"w1:p1": "ENG-5788 ▶ unblocked"})
+
+    def test_a_pane_this_script_named_gets_its_name_cleared_when_no_longer_parked(self):
+        self.assertEqual(plan_renames({"w1:p1": None}, {"w1:p1": "ENG-5788 ▶ unblocked"}, kept=set()), ({"w1:p1": None}, {}))
+
+    def test_a_pane_this_script_never_named_keeps_its_name(self):
+        self.assertEqual(plan_renames({"w1:p2": None}, {}, kept=set()), ({}, {}))
+
+    def test_a_closed_pane_is_forgotten_without_a_rename(self):
+        self.assertEqual(plan_renames({}, {"w1:p9": "ENG-5788 ⏸ ENG-6062"}, kept=set()), ({}, {}))
+
+    def test_a_pane_whose_ticket_could_not_be_read_keeps_its_name(self):
+        self.assertEqual(
+            plan_renames({"w1:p1": None}, {"w1:p1": "ENG-5788 ⏸ ENG-6062"}, kept={"w1:p1"}),
+            ({}, {"w1:p1": "ENG-5788 ⏸ ENG-6062"}),
+        )
 
 
 if __name__ == "__main__":

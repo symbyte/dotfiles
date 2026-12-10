@@ -17,7 +17,11 @@ Linear state is completed (merged and after), canceled or duplicate.
 The token $parked on the pane and on its workspace reads "⏸ ENG-1234" while the ticket
 waits. When the last blocker of a waiting ticket closes, it reads "▶ unblocked" and a
 Herdr notification shows once. The mark clears when the agent in that ticket's pane is
-next seen working. Cron runs this every hour; nothing runs in the waiting pane itself."""
+next seen working. Cron runs this every hour; nothing runs in the waiting pane itself.
+
+The Goto picker shows pane names and not tokens, so each agent pane of a marked ticket is
+also named "ENG-5678 ⏸ ENG-1234". The name clears with the mark. Panes this script did not
+name keep their names."""
 
 LINEAR_WORKSPACE = "codenta-ai"
 SOURCE = "user:ticket-watch"
@@ -51,6 +55,22 @@ def decide(open_blockers, closed_blockers, remembered, working):
     if remembered is None or not closed_blockers or working:
         return None, False, None
     return "▶ unblocked", not remembered["notified"], {"notified": True}
+
+
+def plan_renames(desired, named, kept):
+    renames, next_named = {}, {}
+    for pane, name in named.items():
+        if pane in kept:
+            next_named[pane] = name
+        elif pane in desired and desired[pane] is None:
+            renames[pane] = None
+    for pane, name in desired.items():
+        if pane in kept or name is None:
+            continue
+        next_named[pane] = name
+        if named.get(pane) != name:
+            renames[pane] = name
+    return renames, next_named
 
 
 def herdr(*args):
@@ -112,7 +132,8 @@ def main():
             panes_by_ticket.setdefault(ticket, []).append(pane)
 
     memory = load_memory()
-    next_memory = {}
+    remembered_tickets = memory.get("tickets", {})
+    next_tickets = {}
     tokens = {}
     failed = []
     for ticket, ticket_panes in sorted(panes_by_ticket.items()):
@@ -122,14 +143,14 @@ def main():
             detail = error.stderr.strip() if isinstance(error, subprocess.CalledProcessError) else repr(error)
             print(f"{ticket} could not read blockers: {detail}", file=sys.stderr)
             failed.append(ticket)
-            if ticket in memory:
-                next_memory[ticket] = memory[ticket]
+            if ticket in remembered_tickets:
+                next_tickets[ticket] = remembered_tickets[ticket]
             continue
         working = any(pane.get("agent_status") == "working" for pane in ticket_panes)
-        token, notify, entry = decide(open_blockers, closed_blockers, memory.get(ticket), working)
+        token, notify, entry = decide(open_blockers, closed_blockers, remembered_tickets.get(ticket), working)
         tokens[ticket] = token
         if entry is not None:
-            next_memory[ticket] = entry
+            next_tickets[ticket] = entry
         print(f"{ticket} {token or 'not parked'}")
         if notify:
             body = "; ".join(f"{blocker['id']} {blocker['state']}" for blocker in closed_blockers)
@@ -137,8 +158,20 @@ def main():
             if not dry_run:
                 herdr("notification", "show", f"{ticket} unblocked", "--body", body, "--sound", "request")
 
+    kept = {pane["pane_id"] for pane in panes if pane["ticket"] in failed}
+    desired = {
+        pane["pane_id"]: f"{pane['ticket']} {tokens[pane['ticket']]}" if pane.get("agent") and tokens.get(pane["ticket"]) else None
+        for pane in panes
+    }
+    renames, pane_names = plan_renames(desired, memory.get("pane_names", {}), kept)
+    for pane, name in sorted(renames.items()):
+        print(f"{pane} name {name or 'cleared'}")
+
     if dry_run:
         return 1 if failed else 0
+
+    for pane, name in renames.items():
+        herdr("pane", "rename", pane, *([name] if name else ["--clear"]))
 
     tickets_by_workspace = {}
     for pane in panes:
@@ -154,7 +187,7 @@ def main():
         set_token("workspace", workspace, tokens.get(next(iter(tickets))) if len(tickets) == 1 else None)
 
     MEMORY.parent.mkdir(parents=True, exist_ok=True)
-    MEMORY.write_text(json.dumps(next_memory, indent=2, sort_keys=True) + "\n")
+    MEMORY.write_text(json.dumps({"tickets": next_tickets, "pane_names": pane_names}, indent=2, sort_keys=True) + "\n")
     return 1 if failed else 0
 
 

@@ -118,9 +118,11 @@
   background job or a sleep loop to check the blocker: Herdr then shows the
   workspace as working.
 - `ticket-watch` runs from cron every hour. While a blocker is open, it marks
-  the Herdr workspace `⏸ ENG-NNNN`. When the last blocker closes, it marks
-  it `▶ unblocked` and shows a notification. A blocker closes when its Linear
-  state is completed (merged or later), canceled or duplicate.
+  the Herdr workspace `⏸ ENG-NNNN` and names the agent's pane
+  `ENG-MMMM ⏸ ENG-NNNN`, which the Goto picker shows. When the last blocker
+  closes, the mark becomes `▶ unblocked` and a notification shows. A blocker
+  closes when its Linear state is completed (merged or later), canceled or
+  duplicate. Do not rename a pane while `ticket-watch` has named it.
 - When I come back to a ticket that waited, read its blockers and all its
   comments again before you go on.
 
