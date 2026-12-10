@@ -39,19 +39,19 @@ The extension wraps the terminal painters for built-in tool cards, Markdown and 
 
 | Control | Action |
 | --- | --- |
-| Alt+Shift+A | Start annotation threads on the latest assistant reply, or open the menu for an active run. |
+| Alt+Shift+A | Open the plain annotation overlay on the latest non-empty assistant reply. |
+| Alt+Shift+G | Start annotation threads on the latest assistant reply, or open the menu for an active run. |
 | Alt+Shift+D | The pull request for the branch, if `gh pr view` finds one. Otherwise, the commit diff between the merge base with `origin/HEAD` and `HEAD`. |
-| `/annotate last` | Open the plain annotation overlay on the latest non-empty assistant reply. |
 
 The local review excludes uncommitted changes. If its patch exceeds 50,000 characters or 20 reviewable files, OMP shows a notice instead of opening the overlay. Open a pull request or annotate a smaller patch. Pull requests use OMP's native pull-request source, not the local supplied patch.
 
 ## Annotation threads
 
-Use Alt+Shift+A or `/annotate-threads` to add notes to the latest assistant reply in a saved session. Each note, including a whole-reply note, starts its own branch from that reply. Discuss the note with the main model. Keep changes for the final turn.
+Use Alt+Shift+G or `/annotate-threads` to add notes to the latest assistant reply in a saved session. Each note, including a whole-reply note, starts its own branch from that reply. Discuss the note with the main model. Keep changes for the final turn.
 
 | Control | Action |
 | --- | --- |
-| Alt+Shift+A or `/annotate-threads` during a run | Start or resume a thread, or abandon the run without removing its branches. |
+| Alt+Shift+G or `/annotate-threads` during a run | Start or resume a thread, or abandon the run without removing its branches. |
 | `d` in an open thread view | Draft a conclusion in the view when no turn runs. |
 | `/annotate-threads done` from the main view | Open the current thread and draft its conclusion in the view. |
 | **Send conclusions** | Open the thread view in review mode. This choice is available after every thread is done. |

@@ -66,6 +66,10 @@ async function openAnnotation(ctx: ExtensionContext, source: AnnotationSource): 
 }
 
 export default function annotateShortcuts(pi: ExtensionAPI): void {
+	pi.registerShortcut("alt+shift+a", {
+		description: "Annotate the latest assistant reply",
+		handler: ctx => openAnnotation(ctx, { kind: "last" }),
+	});
 	pi.registerShortcut("alt+shift+d", {
 		description: "Annotate the current branch's changes (PR-style)",
 		handler: async ctx => {

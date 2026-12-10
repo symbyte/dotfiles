@@ -684,7 +684,7 @@ export default function annotateThreads(pi: ExtensionAPI) {
 		},
 	};
 	pi.registerCommand("annotate-threads", command);
-	pi.registerShortcut("alt+shift+a", {
+	pi.registerShortcut("alt+shift+g", {
 		description: "Start annotation threads or open the run menu",
 		handler: ctx => command.handler("", ctx as ExtensionCommandContext),
 	});

@@ -1329,7 +1329,7 @@ export default async function verifyAnnotateThreads(): Promise<void> {
 		await check("selecting the current thread shows its log without branch-only conversation", async () => {
 			const current = harness(artifacts, tree, { select: choices => choices[1] });
 			const branch = tree.getBranch();
-			await current.pressShortcut("alt+shift+a");
+			await current.pressShortcut("alt+shift+g");
 			assert.deepEqual(tree.getBranch(), branch, "selecting the current thread keeps its follow-up messages");
 			assert.deepEqual(current.moves, []);
 			assert.deepEqual(current.notices, []);

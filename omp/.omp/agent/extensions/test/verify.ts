@@ -11,7 +11,7 @@ import annotateShortcuts from "../annotate-shortcuts";
 import { verifyAnnotationThreadShortcut } from "../annotate-threads/test/verify";
 import conversationSplit from "../conversation-split";
 
-type Source = { kind: "diff"; diff: string } | { kind: "pr"; ref: string };
+type Source = { kind: "diff"; diff: string } | { kind: "pr"; ref: string } | { kind: "last" };
 type Shortcut = { handler(ctx: ExtensionContext): void | Promise<void> };
 type SessionHandler = (event: Record<string, never>, ctx: ExtensionContext) => void;
 
@@ -48,7 +48,7 @@ async function branchReview(diff: string, pr = "") {
 		annotations: { open: async ({ source }: { source: Source }) => opened.push(source) },
 		ui: { notify: (message: string) => notices.push(message) },
 	} as never);
-	assert.equal(shortcuts.has("alt+shift+a"), false, "plain annotation must not take the thread shortcut");
+	assert.equal(shortcuts.has("alt+shift+g"), false, "plain annotation must not take the thread shortcut");
 	return { opened, notices };
 }
 
@@ -74,6 +74,21 @@ async function verifyBranchReview() {
 	const source = small.opened[0];
 	assert.ok(source?.kind === "diff");
 	assert.equal(source.diff, smallPatch);
+}
+
+async function verifyLatestReplyShortcut() {
+	const shortcuts = new Map<string, Shortcut>();
+	const opened: Source[] = [];
+	annotateShortcuts({ registerShortcut: (key: string, shortcut: Shortcut) => shortcuts.set(key, shortcut) } as never);
+	const ids = ["\x1bA", "\x1b[97;4u"].map(raw => decodeKey(raw, { backspaceIsCtrl: false })?.id);
+	assert.deepEqual(ids, ["alt+shift+a", "alt+shift+a"], "legacy and CSI-u Alt+Shift+A decode to the same key");
+	const shortcut = shortcuts.get("alt+shift+a");
+	assert.ok(shortcut, "Alt+Shift+A opens plain annotation");
+	await shortcut.handler({
+		annotations: { open: async ({ source }: { source: Source }) => opened.push(source) },
+		ui: { notify: (message: string) => assert.fail(message) },
+	} as never);
+	assert.deepEqual(opened, [{ kind: "last" }], "Alt+Shift+A annotates the latest assistant reply");
 }
 
 function verifySplit(pi: ExtensionAPI) {
@@ -157,10 +172,11 @@ export default function verify(pi: ExtensionAPI) {
 	pi.on("session_start", async () => {
 		const results = await Promise.allSettled([
 			Promise.resolve().then(() => {
-				const key = decodeKey("\x1b[97;4u", { backspaceIsCtrl: false });
-				assert.equal(key?.id, "alt+shift+a");
-				return verifyAnnotationThreadShortcut(key.id);
+				const ids = ["\x1bG", "\x1b[103;4u"].map(raw => decodeKey(raw, { backspaceIsCtrl: false })?.id);
+				assert.deepEqual(ids, ["alt+shift+g", "alt+shift+g"], "legacy and CSI-u Alt+Shift+G decode to the same key");
+				return verifyAnnotationThreadShortcut("alt+shift+g");
 			}),
+			verifyLatestReplyShortcut(),
 			verifyBranchReview(),
 			Promise.resolve().then(() => verifySplit(pi)),
 		]);
