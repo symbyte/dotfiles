@@ -49,6 +49,8 @@ The local review excludes uncommitted changes. If its patch exceeds 50,000 chara
 
 Use Alt+Shift+G or `/annotate-threads` to add notes to the latest assistant reply in a saved session. Each note, including a whole-reply note, starts its own branch from that reply. Discuss the note with the main model. Keep changes for the final turn.
 
+The line below **Annotate Text** says **Annotate Threads · Latest assistant reply** when you start threads. Plain annotation shows only **Latest assistant reply** on that line.
+
 | Control | Action |
 | --- | --- |
 | Alt+Shift+G or `/annotate-threads` during a run | Start or resume a thread, or abandon the run without removing its branches. |

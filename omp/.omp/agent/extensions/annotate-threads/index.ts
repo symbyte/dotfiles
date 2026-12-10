@@ -2,6 +2,8 @@ import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { setImmediate } from "node:timers/promises";
 import { getKeybindings, type ExtensionAPI, type ExtensionCommandContext, type ExtensionContext } from "@oh-my-pi/pi-coding-agent";
+import { latestAssistantTextReviewSource } from "@oh-my-pi/pi-coding-agent/extensibility/custom-commands/bundled/annotate/direct-source";
+import { showTextReviewOverlay } from "@oh-my-pi/pi-coding-agent/extensibility/custom-commands/bundled/annotate/fullscreen";
 import type { SessionEntry } from "@oh-my-pi/pi-coding-agent/session/session-entries";
 import { type } from "@oh-my-pi/omptype";
 import { signal } from "@oh-my-pi/pi-tui";
@@ -919,20 +921,24 @@ async function runCommand(ctx: ExtensionCommandContext, send: SendPrompt, path: 
 			ctx.ui.notify("No active annotation threads", "info");
 			return;
 		}
-		const anchor = ctx.sessionManager.getBranch().findLast(entry => entry.type === "message" && entry.message.role === "assistant"
-			&& entry.message.content.some(block => block.type === "text" && block.text.trim()));
-		if (!anchor) {
+		const source = latestAssistantTextReviewSource(ctx.sessionManager.getBranch(), ctx.sessionManager.getSessionId());
+		if (source?.provenance?.kind !== "latest-assistant") {
 			ctx.ui.notify("No assistant reply to annotate", "info");
 			return;
 		}
-		const result = await ctx.annotations.open({ source: { kind: "last" }, deliver: "none" });
-		if (result?.kind !== "text" || result.annotations.length === 0) {
+		if (ctx.mode !== "tui") {
+			ctx.ui.notify("Start annotation threads from the interactive terminal view", "info");
+			return;
+		}
+		const threadSource = { ...source, label: `Annotate Threads · ${source.label}`, toJSON: () => source };
+		const result = await showTextReviewOverlay(ctx, threadSource);
+		if (!result?.annotations.length) {
 			ctx.ui.notify(result ? "No notes to discuss" : "Annotation dismissed", "info");
 			return;
 		}
 		if (!inMainView()) return;
 		await ctx.waitForIdle();
-		if (!inMainView() || !await navigate(anchor.id)) return;
+		if (!inMainView() || !await navigate(source.provenance.entryId)) return;
 		const anchorId = ctx.sessionManager.getLeafId();
 		if (!anchorId) throw new Error("No branch point for the annotated reply");
 		const started: Run = { anchorId, threads: result.annotations.map(note => ({ ...note, status: "pending" })) };

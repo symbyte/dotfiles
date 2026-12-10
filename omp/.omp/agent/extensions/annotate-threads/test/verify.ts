@@ -3,7 +3,12 @@ import { access, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promise
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { KeybindingsManager, type ExtensionAPI, type ExtensionCommandContext } from "@oh-my-pi/pi-coding-agent";
-import type { AgentViewChangedEvent, AnnotationTextResult } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/types";
+import { createAnnotationsAPI } from "@oh-my-pi/pi-coding-agent/extensibility/custom-commands/bundled/annotate/api";
+import { loadAnnotationDrafts } from "@oh-my-pi/pi-coding-agent/extensibility/custom-commands/bundled/annotate/draft-store";
+import type { AgentViewChangedEvent, AnnotationOpenRequest, AnnotationResult, AnnotationTextResult } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/types";
+import type { UiNode } from "@oh-my-pi/pi-tui";
+import { decodeKey } from "@oh-my-pi/pi-tui/driver/input/keys";
+import { paintNode, staticEnvironment } from "@oh-my-pi/pi-tui/term/paint";
 import { currentTheme } from "@oh-my-pi/pi-tui/theme/runtime";
 import register from "../index";
 
@@ -36,6 +41,8 @@ type StreamView = Pick<HistoryView, "screen" | "press"> & {
 type Scenario = {
 	mode?: Context["mode"];
 	open?: Context["annotations"]["open"];
+	realAnnotations?: boolean;
+	annotationKeys?: string[];
 	select?: (choices: string[]) => string | undefined;
 	edit?: (draft: string, title: string) => string | undefined;
 	draft?: (prompt: string) => string | Promise<string>;
@@ -128,6 +135,7 @@ function harness(artifacts: string, tree = session(), scenario: Scenario = {}) {
 	const menus: string[][] = [];
 	const moves: string[] = [];
 	const views: { leafId: string | null; screen: string; overlay: boolean | undefined }[] = [];
+	const annotationScreens: string[] = [];
 	const viewErrors: unknown[] = [];
 	let viewCount = 0;
 	let composerText = "Keep this main composer draft.";
@@ -187,12 +195,27 @@ function harness(artifacts: string, tree = session(), scenario: Scenario = {}) {
 		mode: scenario.mode ?? "tui",
 		hasUI: true,
 		agent: { kind: "main", id: "main", name: "main", depth: 0 },
-		sessionManager: { getArtifactsDir: () => artifacts, getLeafId: tree.getLeafId, getEntry: tree.getEntry, getBranch: tree.getBranch, flush: async () => {} },
+		sessionManager: {
+			getArtifactsDir: () => artifacts,
+			getSessionId: () => "thread-test",
+			getLeafId: tree.getLeafId,
+			getEntry: tree.getEntry,
+			getBranch: tree.getBranch,
+			ensureOnDisk: async () => {},
+			flush: async () => {},
+		},
 		isIdle: () => true,
 		abort: () => assert.fail("The operator did not interrupt the thread"),
 		waitForIdle: async () => {},
 		navigateTree: navigate,
-		annotations: { open: scenario.open ?? (() => assert.fail("An annotation overlay should not open")) },
+		annotations: {
+			open(request: AnnotationOpenRequest): Promise<AnnotationResult | undefined> {
+				if (scenario.realAnnotations) {
+					return createAnnotationsAPI(() => ctx as Context, () => assert.fail("The annotation must not send")).open(request);
+				}
+				return (scenario.open ?? (() => assert.fail("An annotation overlay should not open")))(request);
+			},
+		},
 		runEphemeralTurn: async (options: Parameters<NonNullable<Context["runEphemeralTurn"]>>[0]) => {
 			const branch = tree.getBranch();
 			if (options.tools === false && branch.some(entry => entry.type === "message" && entry.message.role === "toolResult")) {
@@ -206,12 +229,10 @@ function harness(artifacts: string, tree = session(), scenario: Scenario = {}) {
 		ui: {
 			notify: (...notice: Parameters<Context["ui"]["notify"]>) => notices.push(notice),
 			custom: async (
-				factory: (...args: Parameters<Parameters<Context["ui"]["custom"]>[0]>) => {
-					render(width: number): string[]; handleInput(data: string): void; dispose?(): void;
-				},
+				factory: (...args: Parameters<Parameters<Context["ui"]["custom"]>[0]>) =>
+					UiNode | { render(width: number): string[]; handleInput(data: string): void; dispose?(): void },
 				options?: Parameters<Context["ui"]["custom"]>[1],
 			) => {
-				const drive = viewCount++ === 0 ? scenario.view : undefined;
 				const result = Promise.withResolvers<unknown>();
 				let closed = false;
 				let ready = false;
@@ -222,7 +243,7 @@ function harness(artifacts: string, tree = session(), scenario: Scenario = {}) {
 				let onFrame: (() => void) | undefined;
 				const frame: HistoryView = {
 					screen: () => closed ? undefined : screen,
-					press(key) { if (!closed) view.handleInput(key); render(); },
+					press(key) { if (!closed && !("kind" in view)) view.handleInput(key); render(); },
 					resize(width, height) { columns = width; rows = height; render(); },
 					async waitFor(expected) {
 						const matches = () => expected === "closed" ? closed : !closed && expected.test(screen);
@@ -239,7 +260,7 @@ function harness(artifacts: string, tree = session(), scenario: Scenario = {}) {
 					},
 				};
 				function render() {
-					if (closed) return;
+					if (closed || "kind" in view) return;
 					screen = view.render(columns).map(row => Bun.stripANSI(row).trimEnd()).join("\n");
 					onFrame?.();
 					if (ready || screen.includes("running · Esc close view")) return;
@@ -258,13 +279,32 @@ function harness(artifacts: string, tree = session(), scenario: Scenario = {}) {
 					});
 				}
 				const ui = { size: () => ({ columns, rows }), requestRender: render, suspend: async <T>(run: () => T) => run() };
-				const view = factory(ui, currentTheme(), new KeybindingsManager(scenario.keybindings), value => {
+				const theme = currentTheme();
+				const view = factory(ui, theme, new KeybindingsManager(scenario.keybindings), value => {
 					closed = true;
-					view.dispose?.();
+					if (!("kind" in view)) view.dispose?.();
 					onFrame?.();
 					visible = undefined;
 					result.resolve(value);
 				});
+				if ("kind" in view) {
+					try {
+						if (scenario.realAnnotations || scenario.annotationKeys) {
+							annotationScreens.push(paintNode(staticEnvironment(theme), view, columns, rows).rows.map(row => Bun.stripANSI(row)).join("\n"));
+						}
+						for (const raw of scenario.annotationKeys ?? []) {
+							const key = decodeKey(raw, { backspaceIsCtrl: false });
+							assert.ok(key);
+							assert.ok(view.handlers.onKey?.(key));
+						}
+						const feedback = await scenario.open?.({ source: { kind: "last" }, deliver: "none" });
+						if (feedback?.kind === "text") return { action: "paste", annotations: feedback.annotations };
+						return undefined;
+					} finally {
+						view.dispose();
+					}
+				}
+				const drive = viewCount++ === 0 ? scenario.view : undefined;
 				visible = frame;
 				render();
 				const value = await result.promise;
@@ -308,10 +348,12 @@ function harness(artifacts: string, tree = session(), scenario: Scenario = {}) {
 				await emit({ type: "message_end", message });
 			}
 		},
+		plainAnnotation: () => ctx.annotations.open({ source: { kind: "last" }, deliver: "none" }),
+		annotationDrafts: () => loadAnnotationDrafts(ctx.sessionManager),
 		navigate,
 		viewCount: () => viewCount,
 		composerText: () => composerText,
-		sent, drafts, menus, notices, moves, views, replyTitles, sidePrompts,
+		sent, drafts, menus, notices, moves, views, annotationScreens, replyTitles, sidePrompts,
 	};
 }
 
@@ -400,6 +442,28 @@ export default async function verifyAnnotateThreads(): Promise<void> {
 		}
 	}
 	try {
+		await check("only the thread-start overlay identifies annotation threads", async () => {
+			const run = harness(join(root, "annotation-labels"), session(), { realAnnotations: true });
+			await run.plainAnnotation();
+			await run.command();
+			const [plain, threads] = run.annotationScreens;
+			assert.match(plain ?? "", /^.*Annotate Text.*\n.*Latest assistant reply/);
+			assert.doesNotMatch(plain ?? "", /Annotate Threads/);
+			assert.match(threads ?? "", /^.*Annotate Text.*\n.*Annotate Threads.*Latest assistant reply/);
+			assert.match(threads ?? "", /Use a shared cache/);
+		});
+
+		await check("a saved thread-start draft keeps its note but not the thread-only label", async () => {
+			const run = harness(join(root, "annotation-draft-label"), session(), {
+				annotationKeys: ["a", ..."Clarify the cache owner", "\r"],
+			});
+			await run.command();
+			const [draft] = await run.annotationDrafts();
+			assert.equal(draft?.state.annotations[0]?.annotation.note, "Clarify the cache owner");
+			assert.equal(draft?.source.kind === "text" && draft.source.source.label, "Latest assistant reply");
+			assert.deepEqual(run.sent, []);
+		});
+
 		await check("the first turn logs the note and only the final assistant message", async () => {
 			const dir = join(root, "initial-log");
 			const run = harness(dir, session(), { open: async () => feedback(), respond: toolTurn });
