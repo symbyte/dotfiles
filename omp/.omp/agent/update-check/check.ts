@@ -19,7 +19,7 @@ const timeoutMs = 120_000;
 export function guardrailSuites(agentDir: string): GuardrailSuite[] {
 	const deltaDir = join(agentDir, "extensions", "delta-diffs");
 	return [
-		...["comment-policy", "react-effect-ban", "delegate-code", "session-baseline", "nested-agents-md", "push-verify"]
+		...["comment-policy", "react-effect-ban", "delegate-code", "session-baseline", "nested-agents-md"]
 			.map((name): GuardrailSuite => ({ name, cwd: join(agentDir, name), command: ["bun", "test"] })),
 		{ name: "delta-diffs cache", cwd: deltaDir, command: ["bun", "test", "test/cache.test.ts"] },
 		{

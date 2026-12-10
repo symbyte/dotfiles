@@ -42,7 +42,6 @@ test("a new version runs every guardrail sequentially and stamps only after the 
 		"delegate-code: bun test",
 		"session-baseline: bun test",
 		"nested-agents-md: bun test",
-		"push-verify: bun test",
 		"extensions/delta-diffs: bun test test/cache.test.ts",
 		`extensions/delta-diffs: omp --no-extensions --trusted-extension ${agentDir}/extensions/delta-diffs/test/verify.ts --no-session --no-skills --no-rules --no-context-files --no-lsp --no-title --mode rpc`,
 	];
