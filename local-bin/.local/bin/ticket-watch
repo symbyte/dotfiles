@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 
 import argparse
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -8,6 +9,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 from datetime import datetime, timezone
 
 USAGE = """Mark Herdr workspaces whose agent waits on someone other than Steven, and announce when it no longer does.
@@ -28,6 +30,9 @@ The token $parked on the pane and on its workspace reads "⏸ ENG-1234" or "⏸ 
 the pane waits. When the last wait closes, it reads "▶ unblocked" and a Herdr notification
 shows once. The mark clears when the agent in that pane is next seen working. Cron runs this
 every 10 minutes; nothing runs in the waiting pane itself.
+
+Use --scheduled in cron. It logs the start, exit status, and duration, or a skip if
+another scheduled run holds the lock. A run has five minutes before the timeout.
 
 The Goto picker shows pane names and not tokens, so each agent pane of a marked ticket is
 also named "ENG-5678 ⏸ ENG-1234", or "⏸ Daniel" without a ticket. The name clears with the
@@ -317,10 +322,40 @@ def load_memory():
         return {}
 
 
+def scheduled_run(command, lock_path, limit):
+    run = os.getpid()
+    started = time.monotonic()
+    stamp = datetime.now().astimezone().isoformat(timespec="seconds")
+    try:
+        with lock_path.open("a") as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                print(f"{stamp} ticket-watch skip run={run} reason=lock-held", flush=True)
+                return 0
+            print(f"{stamp} ticket-watch start run={run}", flush=True)
+            code = subprocess.run(["timeout", "--verbose", "--kill-after=5s", str(limit), *command]).returncode
+    except OSError as error:
+        print(f"ticket-watch run={run}: {error}", file=sys.stderr, flush=True)
+        code = 1
+    if code < 0:
+        code = 128 - code
+    outcome = {0: "ok", 124: "timeout", 137: "killed"}.get(code, "error")
+    stamp = datetime.now().astimezone().isoformat(timespec="seconds")
+    elapsed = time.monotonic() - started
+    print(f"{stamp} ticket-watch finish run={run} status={outcome} exit={code} duration={elapsed:.3f}s", flush=True)
+    return code
+
+
 def main():
     parser = argparse.ArgumentParser(description=USAGE, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("-n", "--dry-run", action="store_true", help="print each decision without writing to Herdr or the memory file")
-    dry_run = parser.parse_args().dry_run
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("-n", "--dry-run", action="store_true", help="print each decision without writing to Herdr or the memory file")
+    mode.add_argument("--scheduled", action="store_true", help="run with the cron lock, timeout and lifecycle log")
+    args = parser.parse_args()
+    if args.scheduled:
+        return scheduled_run([sys.executable, "-u", __file__], Path("/tmp/ticket-watch.lock"), 300)
+    dry_run = args.dry_run
 
     panes = herdr("pane", "list")["result"]["panes"]
     branches = {}

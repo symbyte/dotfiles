@@ -1,5 +1,9 @@
+from contextlib import redirect_stdout
+import fcntl
+from io import StringIO
 import json
 import runpy
+import sys
 import tempfile
 from pathlib import Path
 import unittest
@@ -310,6 +314,35 @@ class PlanRenamesTest(unittest.TestCase):
             plan_renames({"w1:p1": None}, {"w1:p1": "ENG-5788 ⏸ ENG-6062"}, kept={"w1:p1"}),
             ({}, {"w1:p1": "ENG-5788 ⏸ ENG-6062"}),
         )
+
+
+class ScheduledRunTest(unittest.TestCase):
+    def test_records_the_result_and_preserves_the_exit_code(self):
+        for name, program, limit, outcome, code in [
+            ("success", "pass", 5, "ok", 0),
+            ("command failure", "raise SystemExit(3)", 5, "error", 3),
+            ("deadline exceeded", "import time; time.sleep(30)", 0.1, "timeout", 124),
+        ]:
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as directory:
+                log = StringIO()
+                with redirect_stdout(log):
+                    result = WATCH["scheduled_run"](
+                        [sys.executable, "-c", program], Path(directory) / "watch.lock", limit,
+                    )
+                self.assertEqual(result, code)
+                start, finish = log.getvalue().splitlines()
+                self.assertRegex(start, r"^\S+ ticket-watch start run=\d+$")
+                self.assertRegex(finish, rf"^\S+ ticket-watch finish {start.split()[-1]} status={outcome} exit={code} duration=\d+\.\d{{3}}s$")
+
+    def test_records_a_lock_skip_without_running_the_command(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "watch.lock"
+            with path.open("a") as lock, redirect_stdout(StringIO()) as log:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                result = WATCH["scheduled_run"]([sys.executable, "-c", "raise SystemExit(9)"], path, 5)
+            self.assertEqual(result, 0)
+            line, = log.getvalue().splitlines()
+            self.assertRegex(line, r"^\S+ ticket-watch skip run=\d+ reason=lock-held$")
 
 
 if __name__ == "__main__":
