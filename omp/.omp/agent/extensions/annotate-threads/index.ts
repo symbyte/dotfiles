@@ -1,7 +1,7 @@
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { setImmediate } from "node:timers/promises";
-import { formatKeyHint, getKeybindings, type ExtensionAPI, type ExtensionCommandContext, type ExtensionContext } from "@oh-my-pi/pi-coding-agent";
+import { getKeybindings, type ExtensionAPI, type ExtensionCommandContext, type ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import type { SessionEntry } from "@oh-my-pi/pi-coding-agent/session/session-entries";
 import { type } from "@oh-my-pi/omptype";
 import { signal } from "@oh-my-pi/pi-tui";
@@ -54,10 +54,12 @@ type RunningTurn = Pick<ThreadTurn, "kind" | "question"> & {
 	timestamp?: number;
 	working: boolean;
 };
+type HistoryNotice = { text: string; color: "dim" | "error" };
 type ThreadHistory = {
 	index: number;
 	thread: () => Thread;
 	running?: RunningTurn;
+	notice?: HistoryNotice;
 	refresh?: () => void;
 	close?: () => void;
 };
@@ -69,7 +71,8 @@ type HistoryLayout = {
 	running: boolean;
 	editorHeight: number;
 	instructions: string;
-	notice?: { text: string; color: "dim" | "error" };
+	notice?: HistoryNotice;
+	review?: string;
 	header: string[];
 	body: string[];
 	footer: string[];
@@ -80,6 +83,8 @@ type ConclusionResult =
 	| { kind: "cancelled" | "review" | "unfinished" }
 	| { kind: "next"; index: number }
 	| { kind: "warning"; message: string };
+type HistoryEntry = { kind: "thread" | "conclude" } | { kind: "review"; message: string };
+type InlineConclusion = { review: string } | { notice: string };
 
 const stateFile = "annotate-threads.json";
 const wholeReply = "(the whole reply)";
@@ -105,80 +110,51 @@ function scrollPosition(key: string, top: number | undefined, max: number, pageS
 	return next < max ? next : undefined;
 }
 
-async function reviewConclusions(ctx: ExtensionContext, message: string) {
-	if (ctx.mode !== "tui") return ctx.ui.select(`${sendConclusionsLabel}\n\n${cleanViewText(message)}`, ["Send", "Edit", "Cancel"]);
-
-	return ctx.ui.custom<"Send" | "Edit" | "Cancel">((ui, theme, _keybindings, done) => {
-		let widthOfBody = 0;
-		let body: string[] = [];
-		let top: number | undefined = 0;
-		let max = 0;
-		let pageSize = 1;
-		return {
-			render(width: number) {
-				if (width <= 0) return [];
-				if (width !== widthOfBody) {
-					body = markdownRows(message, width, theme);
-					widthOfBody = width;
-				}
-				const height = ui.size().rows;
-				const header = theme.style("strong", theme.fg("accent", truncate(sendConclusionsLabel, width)));
-				const footer = wrap("Enter Send · e Edit · Esc Cancel", width);
-				footer.length = Math.min(footer.length, height);
-				if (height - footer.length >= 3) footer.push(theme.fg("dim", truncate(scrollHint, width)));
-				pageSize = Math.max(0, height - footer.length - 1);
-				max = Math.max(0, body.length - pageSize);
-				const start = Math.min(top ?? max, max);
-				const rows = height > footer.length ? [header] : [];
-				for (let index = start; index < start + pageSize; index++) rows.push(body[index] ?? "");
-				rows.push(...footer);
-				return rows;
-			},
-			handleInput(data: string) {
-				const key = decodeKey(data, { backspaceIsCtrl: false });
-				if (!key || key.kind === "release") return;
-				switch (key.id) {
-					case "enter": done("Send"); break;
-					case "e": done("Edit"); break;
-					case "escape": done("Cancel"); break;
-					default: top = scrollPosition(key.id, top, max, pageSize);
-				}
-			},
-		};
-	}, { overlay: true, fullscreen: true });
-}
-
 async function showThreadHistory(
-	ctx: ExtensionContext, history: ThreadHistory, total: number,
+	ctx: ExtensionContext, history: ThreadHistory, total: number, entry: HistoryEntry,
 	reply: (question: string) => void,
-	conclude: (edit: EditConclusion, signal: AbortSignal) => Promise<string | undefined>,
+	conclude: (edit: EditConclusion, signal: AbortSignal) => Promise<InlineConclusion | undefined>,
+	send: (message: string) => Promise<void>,
 ) {
 	if (ctx.mode !== "tui") return;
-	let conclusion: Promise<void> | undefined;
+	let action: Promise<void> | undefined;
 	try {
 		await ctx.ui.custom<void>(createView, { overlay: true, fullscreen: true });
 	} finally {
 		history.running = undefined;
 		history.refresh = undefined;
 		history.close = undefined;
-		await conclusion;
+		await action;
 	}
 
 	function createView(...[ui, theme, keybindings, done]: Parameters<Parameters<typeof ctx.ui.custom<void>>[0]>) {
 		history.refresh = ui.requestRender;
-		history.close = () => done(undefined);
+		history.close = () => {
+			history.close = undefined;
+			history.refresh = undefined;
+			done(undefined);
+		};
 		const markdown = (text: string, width: number) => markdownRows(text, width, theme);
 		function layout(width: number, height: number, thread: Thread, editorHeight: number, instructions: string): HistoryLayout {
 			const index = history.index;
 			const turn = history.running;
 			const running = turn !== undefined;
+			const { notice } = history;
 			const footer = progress ? [theme.fg("dim", truncate(instructions, width))] : wrap(instructions, width);
-			const header = [theme.style("strong", theme.fg("accent", truncate(`Thread ${index + 1} of ${total} · ${thread.status}`, width)))];
+			const title = review === undefined ? `Thread ${index + 1} of ${total} · ${thread.status}` : sendConclusionsLabel;
+			const header = [theme.style("strong", theme.fg("accent", truncate(title, width)))];
+			if (notice) footer.unshift(theme.fg(notice.color, truncate(cleanViewText(notice.text.replace(/\s+/g, " ")).trim(), width)));
+			if (review !== undefined) {
+				footer.length = Math.min(footer.length, Math.max(0, height - editorHeight));
+				if (!editorHeight && height - footer.length >= 3) footer.push(theme.fg("dim", truncate(scrollHint, width)));
+				if (height - editorHeight <= footer.length) header.length = 0;
+				return { width, height, index, thread, running, editorHeight, instructions, notice, review, header,
+					body: markdown(review, width), footer, pageSize: Math.max(0, height - header.length - footer.length - editorHeight) };
+			}
 			const annotation = [
 				...markdown(`Quote: ${thread.quote ?? wholeReply}`, width),
 				...wrap(cleanViewText(`Note: ${thread.note}`), width),
 			];
-			if (notice) footer.unshift(theme.fg(notice.color, truncate(cleanViewText(notice.text.replace(/\s+/g, " ")).trim(), width)));
 			footer.length = Math.min(footer.length, Math.max(0, height - editorHeight - 2));
 			const pinAnnotation = annotation.length * 2 <= height - footer.length - editorHeight - 2;
 			const body: string[] = pinAnnotation ? [] : annotation;
@@ -218,12 +194,12 @@ async function showThreadHistory(
 		}
 
 		let cached: HistoryLayout | undefined;
-		let scrollTop: number | undefined;
+		let review = entry.kind === "review" ? entry.message : undefined;
+		let scrollTop: number | undefined = review === undefined ? undefined : 0;
 		let maxScroll = 0;
 		let editor: ReturnType<typeof openEditor> | undefined;
 		let draftAbort: AbortController | undefined;
-		let progress: "drafting" | "saving" | undefined;
-		let notice: HistoryLayout["notice"];
+		let progress: "drafting" | "saving" | "sending" | undefined;
 		function openEditor(text: string, label: string, finish: (text?: string) => void) {
 			const draft = signal({ text, cursor: text.length });
 			const node = jsx("editor", {
@@ -260,13 +236,14 @@ async function showThreadHistory(
 			field.finish(text);
 		}
 		function startConclusion() {
+			if (action || editor || history.running || history.thread().status !== "open" || !ctx.isIdle()) return;
 			const abort = new AbortController();
 			draftAbort = abort;
-			notice = undefined;
+			history.notice = undefined;
 			progress = "drafting";
-			conclusion = (async () => {
+			action = (async () => {
 				try {
-					const message = await conclude(draft => {
+					const result = await conclude(draft => {
 						if (abort.signal.aborted) return Promise.resolve(undefined);
 						const review = Promise.withResolvers<string | undefined>();
 						progress = undefined;
@@ -277,18 +254,38 @@ async function showThreadHistory(
 						ui.requestRender();
 						return review.promise;
 					}, abort.signal);
-					if (message) notice = { text: message, color: "dim" };
+					if (result && "review" in result) {
+						review = result.review;
+						scrollTop = 0;
+					} else if (result) {
+						history.notice = { text: result.notice, color: "dim" };
+					}
 				} catch (error) {
-					notice = { text: error instanceof Error ? error.message : String(error), color: "error" };
+					if (!abort.signal.aborted) report(ctx, errorText(error), "error", history);
 				} finally {
 					progress = undefined;
 					draftAbort = undefined;
-					conclusion = undefined;
-					if (!abort.signal.aborted) ui.requestRender();
+					action = undefined;
+					history.refresh?.();
 				}
 			})();
 			ui.requestRender();
 		}
+		function startSend(message: string) {
+			history.notice = undefined;
+			progress = "sending";
+			action = send(message).catch(error => {
+				report(ctx, errorText(error), "error", history);
+			}).finally(() => {
+				progress = undefined;
+				action = undefined;
+				history.refresh?.();
+			});
+		}
+
+		if (entry.kind === "conclude") queueMicrotask(() => {
+			if (history.close) startConclusion();
+		});
 		return {
 			render(width: number) {
 				if (width <= 0) return [];
@@ -298,15 +295,18 @@ async function showThreadHistory(
 				const instructions = editor?.label
 					?? (progress === "drafting" ? "Drafting conclusion…"
 						: progress === "saving" ? "Saving conclusion…"
+						: progress === "sending" ? "Sending conclusions…"
+						: review !== undefined ? "Enter send · e edit · Esc back"
 						: running ? "running · Esc close view (the turn keeps running)"
 						: thread.status === "done" ? "r reply to reopen · Esc close"
+						: thread.status === "pending" ? "Esc close"
 						: "r reply · d conclude · Esc close");
-				if (cached?.index !== history.index) scrollTop = undefined;
+				if (cached && cached.index !== history.index) scrollTop = undefined;
 				const input = editor?.rows(width, Math.max(1, height - 3));
 				const editorHeight = input?.length ?? 0;
 				if (cached?.width !== width || cached.height !== height || cached.thread !== thread || cached.running !== running
 					|| cached.index !== history.index || cached.editorHeight !== editorHeight
-					|| cached.instructions !== instructions || cached.notice !== notice) {
+					|| cached.instructions !== instructions || cached.notice !== history.notice || cached.review !== review) {
 					cached = layout(width, height, thread, editorHeight, instructions);
 				}
 				const { header, body, footer, pageSize } = cached;
@@ -334,15 +334,36 @@ async function showThreadHistory(
 					} else editor.key(key);
 					return;
 				}
+				if (review !== undefined) {
+					if (progress !== "sending") {
+						switch (key.id) {
+							case "enter": startSend(review); return;
+							case "e":
+								editor = openEditor(review, "Edit conclusions · Enter save · Shift+Enter new line · Esc cancel", text => {
+									if (text === undefined) return;
+									review = text;
+									scrollTop = 0;
+								});
+								return;
+							case "escape":
+								review = undefined;
+								history.notice = undefined;
+								scrollTop = undefined;
+								return;
+						}
+					}
+					scrollTop = scrollPosition(key.id, scrollTop, maxScroll, cached?.pageSize ?? 1);
+					return;
+				}
 				if (history.running && key.id !== "escape" && key.id !== "r" && key.id !== "d" && keybindings.matches(key, "app.interrupt")) {
 					ctx.abort();
 					return;
 				}
 				switch (key.id) {
 					case "escape": if (progress !== "saving") history.close?.(); break;
-					case "enter": if (!progress) history.close?.(); break;
+					case "enter": break;
 					case "r":
-						if (!conclusion && !history.running && history.thread().status !== "pending") {
+						if (!action && !history.running && history.thread().status !== "pending") {
 							editor = openEditor("", `Reply to thread ${history.index + 1} · Enter send · Shift+Enter new line · Esc cancel`, text => {
 								if (text === undefined) return;
 								scrollTop = undefined;
@@ -350,9 +371,7 @@ async function showThreadHistory(
 							});
 						}
 						break;
-					case "d":
-						if (!conclusion && !history.running && history.thread().status === "open" && ctx.isIdle()) startConclusion();
-						break;
+					case "d": startConclusion(); break;
 					default: scrollTop = scrollPosition(key.id, scrollTop, maxScroll, cached?.pageSize ?? 1);
 				}
 			},
@@ -362,6 +381,15 @@ async function showThreadHistory(
 			},
 		};
 	}
+}
+
+function errorText(error: unknown) {
+	return error instanceof Error ? error.message : String(error);
+}
+
+function report(ctx: ExtensionContext, text: string, level: "info" | "warning" | "error", history?: ThreadHistory) {
+	if (history?.close) history.notice = { text, color: level === "error" ? "error" : "dim" };
+	else ctx.ui.notify(text, level);
 }
 
 function assistantText(message: AssistantMessage) {
@@ -575,7 +603,7 @@ export default function annotateThreads(pi: ExtensionAPI) {
 					} finally {
 						threadSend = undefined;
 					}
-					if (failure) ctx.ui.notify(failure.error instanceof Error ? failure.error.message : String(failure.error), "error");
+					if (failure) report(ctx, errorText(failure.error), "error", history);
 					if (active.stage === "waiting") return;
 					const assistant = active.assistant;
 					const interrupted = assistant?.stopReason === "aborted"
@@ -584,6 +612,9 @@ export default function annotateThreads(pi: ExtensionAPI) {
 					const status = interrupted ? "interrupted"
 						: failure || assistant?.stopReason === "error" ? "error"
 						: !assistant || toolOnly ? "interrupted" : "complete";
+					if (!failure && assistant?.stopReason === "error" && history?.close) {
+						report(ctx, assistant.errorMessage || "The annotation thread turn failed", "error", history);
+					}
 					const answer = assistant && (!toolOnly || assistant.stopReason === "error" || assistant.stopReason === "aborted")
 						? assistantText(assistant)
 						: "";
@@ -595,7 +626,7 @@ export default function annotateThreads(pi: ExtensionAPI) {
 					return false;
 				});
 			} catch (error) {
-				ctx.ui.notify(error instanceof Error ? error.message : String(error), "error");
+				ctx.ui.notify(errorText(error), "error");
 			} finally {
 				busy = false;
 			}
@@ -609,19 +640,26 @@ export default function annotateThreads(pi: ExtensionAPI) {
 }
 
 async function runCommand(ctx: ExtensionCommandContext, send: SendPrompt, path: string, action: string, inMainView: () => boolean) {
-	async function navigate(target: string) {
+	function stayInMainView(history?: ThreadHistory) {
+		if (inMainView()) return true;
+		history?.close?.();
+		return false;
+	}
+
+	async function navigate(target: string, history?: ThreadHistory) {
 		const { cancelled } = await ctx.navigateTree(target, { summarize: false });
+		if (!stayInMainView(history)) return false;
 		if (cancelled) {
-			ctx.ui.notify("Annotation thread navigation cancelled", "info");
+			report(ctx, "Annotation thread navigation cancelled", "info", history);
 			return false;
 		}
-		return inMainView();
+		return true;
 	}
 
 	async function sendAtAnchor(run: Run, prompt: string, afterSend: (firstId: string, leafId: string) => Promise<void>, history?: ThreadHistory) {
-		if (ctx.sessionManager.getLeafId() !== run.anchorId && !await navigate(run.anchorId)) return;
+		if (ctx.sessionManager.getLeafId() !== run.anchorId && !await navigate(run.anchorId, history)) return;
 		if (ctx.sessionManager.getLeafId() !== run.anchorId) {
-			ctx.ui.notify("Cannot send directly below the annotated reply", "warning");
+			report(ctx, "Cannot send directly below the annotated reply", "warning", history);
 			return;
 		}
 		let checkpoint: Promise<void> | undefined;
@@ -639,16 +677,16 @@ async function runCommand(ctx: ExtensionCommandContext, send: SendPrompt, path: 
 		const result = await send(prompt, record, history);
 		await record(ctx);
 		if (!checkpoint) {
-			ctx.ui.notify("The message was not added below the annotated reply", "warning");
+			if (!history?.notice) report(ctx, "The message was not added below the annotated reply", "warning", history);
 			return;
 		}
 		return result;
 	}
 
-	async function selectThread(run: Run, index: number) {
+	async function selectThread(run: Run, index: number, entry: HistoryEntry = { kind: "thread" }) {
 		await ctx.waitForIdle();
 		if (!inMainView()) return;
-		const previous = await rememberThread(path, run, ctx.sessionManager.getBranch());
+		const previous = entry.kind === "thread" ? await rememberThread(path, run, ctx.sessionManager.getBranch()) : index;
 		const selected = run.threads[index]!;
 		if (selected.status !== "pending" && previous !== index) {
 			const target = ctx.sessionManager.getEntry(selected.leafId);
@@ -656,17 +694,16 @@ async function runCommand(ctx: ExtensionCommandContext, send: SendPrompt, path: 
 		}
 		const history: ThreadHistory = { index, thread: () => run.threads[history.index]! };
 		let turn: Promise<void> | undefined;
-		let failure: { error: unknown } | undefined;
 		function startTurn(kind: RunningTurn["kind"], question: string, sendTurn: () => Promise<void>) {
+			history.notice = undefined;
 			if (ctx.mode === "tui") history.running = { kind, question, previous: [], working: false };
 			history.refresh?.();
 			turn = Promise.resolve().then(async () => {
 				try {
 					await sendTurn();
-					if (history.thread().status === "pending" || !inMainView()) history.close?.();
+					stayInMainView(history);
 				} catch (error) {
-					failure = { error };
-					history.close?.();
+					report(ctx, errorText(error), "error", history);
 				} finally {
 					history.running = undefined;
 					history.refresh?.();
@@ -694,19 +731,16 @@ async function runCommand(ctx: ExtensionCommandContext, send: SendPrompt, path: 
 			if (thread.status === "pending") return;
 			startTurn("reply", question, async () => {
 				await ctx.waitForIdle();
-				if (!inMainView()) return;
+				if (!stayInMainView(history)) return;
 				if (ctx.sessionManager.getLeafId() !== thread.leafId) {
 					const target = ctx.sessionManager.getEntry(thread.leafId);
 					if (!target || isUserMessageEntry(target)) {
-						ctx.ui.notify(`Cannot resume thread ${index + 1} at its saved reply. Use /tree to restore its branch.`, "warning");
+						report(ctx, `Cannot resume thread ${index + 1} at its saved reply. Use /tree to restore its branch.`, "warning", history);
 						return;
 					}
-					if (!await navigate(thread.leafId)) {
-						history.close?.();
-						return;
-					}
+					if (!await navigate(thread.leafId, history)) return;
 					if (ctx.sessionManager.getLeafId() !== thread.leafId) {
-						ctx.ui.notify("Cannot send directly below the saved thread reply", "warning");
+						report(ctx, "Cannot send directly below the saved thread reply", "warning", history);
 						return;
 					}
 				}
@@ -715,17 +749,14 @@ async function runCommand(ctx: ExtensionCommandContext, send: SendPrompt, path: 
 			});
 		}
 
-		let reviewAll = false;
 		async function concludeInline(edit: EditConclusion, signal: AbortSignal) {
-			const result = await concludeThread(run, history.index, edit, signal);
-			if (result.kind === "warning") return result.message;
-			if (result.kind === "unfinished") return "Use /annotate-threads to select an unfinished thread";
-			if (result.kind === "review") {
-				reviewAll = true;
-				history.close?.();
-			} else if (result.kind === "next") {
+			const result = await concludeThread(run, history.index, edit, signal, () => stayInMainView(history));
+			if (result.kind === "warning") return { notice: result.message };
+			if (result.kind === "unfinished") return { notice: "Use /annotate-threads to select an unfinished thread" };
+			if (result.kind === "review") return { review: conclusionsMessage(run) };
+			if (result.kind === "next") {
 				await ctx.waitForIdle();
-				if (signal.aborted || !inMainView()) return;
+				if (signal.aborted || !stayInMainView(history)) return;
 				history.index = result.index;
 				startPendingThread(result.index);
 			}
@@ -733,12 +764,10 @@ async function runCommand(ctx: ExtensionCommandContext, send: SendPrompt, path: 
 
 		startPendingThread(index);
 		try {
-			await showThreadHistory(ctx, history, run.threads.length, sendReply, concludeInline);
+			await showThreadHistory(ctx, history, run.threads.length, entry, sendReply, concludeInline, message => submitConclusions(run, message, history));
 		} finally {
 			await turn;
 		}
-		if (failure) throw failure.error;
-		if (reviewAll) await sendConclusions(run);
 	}
 
 	async function appendTurn(run: Run, index: number, thread: StartedThread, turn: ThreadTurn) {
@@ -750,7 +779,7 @@ async function runCommand(ctx: ExtensionCommandContext, send: SendPrompt, path: 
 		await saveRun(path, run);
 	}
 
-	async function concludeThread(run: Run, index: number, edit: EditConclusion, signal?: AbortSignal): Promise<ConclusionResult> {
+	async function concludeThread(run: Run, index: number, edit: EditConclusion, signal?: AbortSignal, canContinue = inMainView): Promise<ConclusionResult> {
 		const thread = run.threads[index];
 		const branch = ctx.sessionManager.getBranch();
 		const tip = branch.findLast(entry => entry.type !== "model_usage");
@@ -770,9 +799,9 @@ async function runCommand(ctx: ExtensionCommandContext, send: SendPrompt, path: 
 			].join("\n\n"),
 			signal,
 		});
-		if (signal?.aborted || !inMainView()) return { kind: "cancelled" };
+		if (signal?.aborted || !canContinue()) return { kind: "cancelled" };
 		const conclusion = await edit(replyText);
-		if (!conclusion?.trim() || signal?.aborted || !inMainView()) return { kind: "cancelled" };
+		if (!conclusion?.trim() || signal?.aborted || !canContinue()) return { kind: "cancelled" };
 		const current = ctx.sessionManager.getBranch();
 		const leaf = current.at(-1);
 		if (!leaf || current.findLast(entry => entry.type !== "model_usage")?.id !== tip.id) {
@@ -788,32 +817,37 @@ async function runCommand(ctx: ExtensionCommandContext, send: SendPrompt, path: 
 		return { kind: run.threads.every(item => item.status === "done") ? "review" : "unfinished" };
 	}
 
-	async function sendConclusions(run: Run) {
+	function conclusionsMessage(run: Run) {
 		const sections: string[] = [];
 		for (const [index, thread] of run.threads.entries()) {
-			if (thread.status !== "done") return;
+			if (thread.status !== "done") throw new Error("Finish all annotation threads before sending conclusions");
 			sections.push(`## Thread ${index + 1}: "${thread.quote ?? wholeReply}"\nNote: ${thread.note}\nConclusion: ${thread.conclusion}`);
 		}
 		const heading = `Conclusions from ${run.threads.length} annotation threads about your reply above. Each thread ran on its own branch, so you have not seen them. Act on these conclusions.`;
-		let message = [heading, ...sections].join("\n\n");
+		return [heading, ...sections].join("\n\n");
+	}
+
+	async function submitConclusions(run: Run, message: string, history?: ThreadHistory) {
+		if (!message.trim()) return;
+		await ctx.waitForIdle();
+		if (!stayInMainView(history)) return;
+		await sendAtAnchor(run, message, async () => {
+			await rm(path);
+			history?.close?.();
+		}, history);
+	}
+
+	async function sendConclusionsOutsideTui(run: Run) {
+		let message = conclusionsMessage(run);
 		while (inMainView()) {
-			const choice = await reviewConclusions(ctx, message);
+			const choice = await ctx.ui.select(`${sendConclusionsLabel}\n\n${cleanViewText(message)}`, ["Send", "Edit", "Cancel"]);
 			if (!inMainView()) return;
 			if (choice === "Send") {
-				if (!message.trim()) return;
-				await ctx.waitForIdle();
-				if (inMainView()) await sendAtAnchor(run, message, async () => { await rm(path); });
+				await submitConclusions(run, message);
 				return;
 			}
 			if (choice !== "Edit") return;
-			let title = "Edit conclusions";
-			if (ctx.mode === "tui") {
-				const bindings = getKeybindings().keysFor("app.message.followUp");
-				const first = bindings[0];
-				const key = !first || bindings.includes("ctrl+q") ? "Ctrl+Q" : formatKeyHint(first);
-				title += ` (${key} to save)`;
-			}
-			message = await ctx.ui.editor(title, message) ?? message;
+			message = await ctx.ui.editor("Edit conclusions", message) ?? message;
 		}
 	}
 
@@ -868,9 +902,14 @@ async function runCommand(ctx: ExtensionCommandContext, send: SendPrompt, path: 
 	const index = await rememberThread(path, run, branch);
 
 	if (action === "done") {
+		if (ctx.mode === "tui") {
+			if (index === -1) ctx.ui.notify("Select an annotation thread before concluding it", "info");
+			else await selectThread(run, index, { kind: "conclude" });
+			return;
+		}
 		const result = await concludeThread(run, index, draft => ctx.ui.editor(`Conclusion for thread ${index + 1}`, draft));
 		if (result.kind === "next") await selectThread(run, result.index);
-		else if (result.kind === "review") await sendConclusions(run);
+		else if (result.kind === "review") await sendConclusionsOutsideTui(run);
 		else if (result.kind === "unfinished") ctx.ui.notify("Use /annotate-threads to select an unfinished thread", "info");
 		else if (result.kind === "warning") ctx.ui.notify(result.message, index === -1 ? "info" : "warning");
 		return;
@@ -889,7 +928,8 @@ async function runCommand(ctx: ExtensionCommandContext, send: SendPrompt, path: 
 	if (choice === abandonLabel) {
 		await abandon();
 	} else if (choice === sendConclusionsLabel) {
-		await sendConclusions(run);
+		if (ctx.mode === "tui") await selectThread(run, index === -1 ? run.threads.length - 1 : index, { kind: "review", message: conclusionsMessage(run) });
+		else await sendConclusionsOutsideTui(run);
 	} else {
 		const index = labels.indexOf(choice);
 		if (index !== -1) await selectThread(run, index);

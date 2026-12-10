@@ -53,8 +53,8 @@ Use Alt+Shift+A or `/annotate-threads` to add notes to the latest assistant repl
 | --- | --- |
 | Alt+Shift+A or `/annotate-threads` during a run | Start or resume a thread, or abandon the run without removing its branches. |
 | `d` in an open thread view | Draft a conclusion in the view when no turn runs. |
-| `/annotate-threads done` from the main view | Draft a conclusion for the current thread branch. Edit and save it in the main editor, or press Escape to cancel. |
-| **Send conclusions** | Preview all conclusions as one message. This choice is available after every thread is done. |
+| `/annotate-threads done` from the main view | Open the current thread and draft its conclusion in the view. |
+| **Send conclusions** | Open the thread view in review mode. This choice is available after every thread is done. |
 
 The thread view shows the quote, note, and recorded exchanges. Each recorded exchange shows only the final answer, not tool activity or intermediate text. A done thread also shows its saved conclusion. Older runs start with an empty log; the extension does not copy prior messages from the branch.
 
@@ -62,21 +62,23 @@ Press `r` to open the reply field at the bottom of the thread view. Press Shift+
 
 The reply and streamed answer appear in the same view, which stays open after the answer. The view shows `working…` during tool use, without tool calls or results. You cannot start another reply until the turn ends. Messages from the normal composer never enter the thread log. A reply reopens a done thread and keeps its previous conclusion until you save a new one.
 
-Use Up, Down, PageUp, PageDown, Home or End to scroll. The view follows the newest text until you scroll up. Press End to follow new text again. Press Escape or Enter to close the view. This does not stop the turn or prevent the final answer from entering the log. Use OMP's normal stop key from the main view to stop it.
+Use Up, Down, PageUp, PageDown, Home or End to scroll. The view follows the newest text until you scroll up. Press End to follow new text again. Press Escape to close the view. This does not stop the turn or prevent the final answer from entering the log. Use OMP's normal stop key from the main view to stop it.
 
 Select a pending thread to send its first message and see the answer in the thread view. If the thread has no reply yet and you leave its branch, use `/tree` to restore it.
+
+If a turn fails or a tree switch is cancelled, the view shows a notice and stays open.
 
 Press `d` outside the reply field. The view shows `Drafting conclusion…` until the draft is ready. Edit the draft in the view. Press Shift+Enter for a new line, Enter to save a non-empty conclusion, or Escape to cancel. If the draft fails, the error appears in the view and the thread stays open.
 
 The side turn sends the current conversation context to the model provider. The prompt asks the model to use only the quote, note, and thread log. After you save, the next pending thread starts in the same view.
 
-After the last thread, the extension shows a read-only preview. Use Up, Down, PageUp, PageDown, Home or End to scroll. Press Enter to send the preview as one message from the original reply.
+After you save the last conclusion, the same view shows a preview of all conclusions. Use Up, Down, PageUp, PageDown, Home or End to scroll. Press Enter to send the message from the original reply. The view closes after the message is saved and the run is cleared. The main conversation shows the answer.
 
-Press `e` to edit the preview. The editor title shows the save key (Ctrl+Q by default). Save to return to the preview with your edits. Press Escape in the editor to return without changes.
+Press `e` to edit the preview in the view. Press Shift+Enter for a new line, Enter to save the edit, or Escape to discard it.
 
-Press Escape in the preview to close it without a send. The saved thread conclusions do not change. **Send conclusions** stays in the menu, even when you resume the session. Use these commands from the main view.
+Press Escape in the preview to return to the thread without sending. The saved thread conclusions do not change. Press Escape again to leave the view. **Send conclusions** stays in the run menu, even when you resume the session.
 
-Outside the terminal interface, choose **Send**, **Edit**, or **Cancel** from the menu.
+Outside the terminal interface, choose **Send**, **Edit**, or **Cancel** from the menu. The `done` command uses the host editor there.
 
 ## Annotation rendering
 
