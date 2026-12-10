@@ -35,9 +35,10 @@ mark. Panes this script did not name keep their names.
 
 The agent checks its own waits only when this script wakes it, so it never polls. A wait has
 news when an ENG id in <who> closes, when a Linear issue or GitHub pull request linked in the
-item closes, or when such a link or a linked Slack thread or DM gets a reply from someone else
-after the wait started. Then this script sends the idle agent one prompt with "herdr agent
-prompt", once for each piece of news. A working or blocked agent gets the news at a later run.
+item closes, when a linked GitHub Actions run completes (success or failure), or when a linked
+issue, pull request, Slack thread or DM gets a reply from someone else after the wait started.
+Then this script sends the idle agent one prompt with "herdr agent prompt", once for each piece
+of news. A working or blocked agent gets the news at a later run.
 
 Slack is read by a headless omp run with only the Slack MCP server. A per-run config allows
 only slack_read_thread and slack_read_channel and denies every Slack write tool, and the
@@ -54,6 +55,7 @@ MIRRORS = STATE_HOME / "omp-blockers"
 TICKET_ID = re.compile(r"\bENG-\d+\b", re.IGNORECASE)
 LINEAR_LINK = re.compile(r"https://linear\.app/[\w-]+/issue/(ENG-\d+)", re.IGNORECASE)
 PR_LINK = re.compile(r"https://github\.com/([\w.-]+/[\w.-]+)/pull/(\d+)")
+RUN_LINK = re.compile(r"https://github\.com/([\w.-]+/[\w.-]+)/actions/runs/(\d+)")
 SLACK_LINK = re.compile(r"https://[\w-]+\.slack\.com/archives/([A-Z0-9]+)/p(\d{10})(\d{6})(?:\?\S*?thread_ts=(\d+\.\d+))?")
 SLACK_ME = "U0CHD4JH36G"
 SLACK_MODEL = "openai-codex/gpt-6-luna:low"
@@ -114,6 +116,7 @@ def references(wait):
     tickets = [ticket.upper() for ticket in TICKET_ID.findall(wait["on"])]
     links = [ticket.upper() for ticket in LINEAR_LINK.findall(wait["item"]) if ticket.upper() not in tickets]
     links += [f"{repo}#{number}" for repo, number in PR_LINK.findall(wait["item"])]
+    links += [f"{repo} run {run}" for repo, run in RUN_LINK.findall(wait["item"])]
     links += [f"Slack {channel} {thread or f'{seconds}.{micros}'}" for channel, seconds, micros, thread in SLACK_LINK.findall(wait["item"])]
     return tickets, links
 
@@ -267,6 +270,11 @@ def ticket_fact(ticket):
     return {"state": issue["state"]["name"], "closed": issue["state"]["type"] in CLOSED_STATE_TYPES, "activity": activity}
 
 
+def run_fact(run):
+    state = f"{run['status']}: {run['conclusion']}" if run["status"] == "completed" else run["status"]
+    return {"state": state, "closed": run["status"] == "completed", "activity": []}
+
+
 def pr_fact(link, me):
     repo, number = link.split("#")
     result = subprocess.run(
@@ -355,6 +363,13 @@ def main():
                     elif ref.startswith("Slack "):
                         starts = [moment(other["since"]) for other in waits if other.get("since") and ref in references(other)[1]]
                         facts[ref] = slack_fact(ref, f"{min(starts).timestamp():.6f}") if starts else {"state": "open", "closed": False, "activity": []}
+                    elif " run " in ref:
+                        repo, _, run = ref.split(" ")
+                        view = subprocess.run(
+                            ["gh", "run", "view", run, "--repo", repo, "--json", "status,conclusion,name"],
+                            check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                        )
+                        facts[ref] = run_fact(json.loads(view.stdout))
                     else:
                         me = me or subprocess.run(["gh", "api", "user", "--jq", ".login"], check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True).stdout.strip()
                         facts[ref] = pr_fact(ref, me)

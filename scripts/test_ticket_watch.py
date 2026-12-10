@@ -17,6 +17,7 @@ plan_wakes = WATCH["plan_wakes"]
 references = WATCH["references"]
 slack_activity = WATCH["slack_activity"]
 slack_prompt = WATCH["slack_prompt"]
+run_fact = WATCH["run_fact"]
 
 
 def relation(kind, identifier, state_type, state_name="Some State"):
@@ -209,6 +210,29 @@ class SlackTest(unittest.TestCase):
         self.assertIn("mcp__slack_send_message", rules)
         self.assertEqual(set(rules.values()), {"allow", "deny"})
         self.assertIn("--approval-mode=always-ask", WATCH["SLACK_READER"])
+
+
+RUN_WAIT = "⏸ Waiting on Deploy to Dev: the deploy (https://github.com/codenta-ai/codenta-web/actions/runs/48589935154, then https://github.com/codenta-ai/codenta-web/actions/runs/48592357161/job/1374). Blocks: Work"
+RUN_A = "codenta-ai/codenta-web run 48589935154"
+RUN_B = "codenta-ai/codenta-web run 48592357161"
+
+
+class RunTest(unittest.TestCase):
+    def test_run_links_name_their_runs_with_or_without_a_job(self):
+        self.assertEqual(references(wait("Deploy to Dev", RUN_WAIT)), ([], [RUN_A, RUN_B]))
+
+    def test_a_pull_request_link_is_not_read_as_a_run(self):
+        self.assertEqual(references(wait("Dave", PR_LINK)), ([], [PR]))
+
+    def test_a_completed_run_is_news_whatever_its_conclusion(self):
+        for conclusion in ["success", "failure"]:
+            with self.subTest(conclusion=conclusion):
+                facts = {RUN_A: run_fact({"status": "completed", "conclusion": conclusion}), RUN_B: run_fact({"status": "in_progress", "conclusion": ""})}
+                self.assertEqual(news_of(wait("Deploy to Dev", RUN_WAIT), facts), f"{RUN_A} is completed: {conclusion}")
+
+    def test_a_run_in_progress_is_not_news(self):
+        facts = {ref: run_fact({"status": "in_progress", "conclusion": ""}) for ref in [RUN_A, RUN_B]}
+        self.assertIsNone(news_of(wait("Deploy to Dev", RUN_WAIT), facts))
 
 
 def pane(status, waits, pane_id="w1:p1", session="01a2"):

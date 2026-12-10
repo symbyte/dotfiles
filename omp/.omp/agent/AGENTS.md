@@ -90,13 +90,19 @@
   blocked task>`. For a ticket, write its ENG id as `<who>`. For a reply
   or a review, put in the item the link where it will come in: the Linear
   issue, the GitHub pull request, or the Slack message or DM (its "Copy
-  link" permalink). Put the wait before the blocked task, as for a blocker.
+  link" permalink). For a CI run or a deploy, put in the full link to each
+  GitHub Actions run. Put the wait before the blocked task, as for a
+  blocker.
+- A todo item is one of three kinds: a plain task, a `🔴 Blocker for
+  Steven` or a `⏸ Waiting on` wait. Both tagged kinds end with `Blocks:`.
+  Start a plain task with a verb, never with an emoji or a wait word such
+  as "Blocked", "Wait" or "Waiting".
 - Never check a wait yourself with a timer, a sleep loop, a background job
   or `wait`: Herdr then shows the session as working. End the turn instead.
   `ticket-watch` checks every wait from cron every 10 minutes. It wakes you with a
   prompt when an ENG id in `<who>` closes, when a linked issue or pull
-  request closes, or when a linked issue, pull request or Slack thread gets
-  a reply from someone else.
+  request closes, when a linked GitHub Actions run completes, or when a
+  linked issue, pull request or Slack thread gets a reply from someone else.
 - When `ticket-watch` wakes you, check the news yourself. If the thing you
   waited for happened, mark the wait done and go on with the blocked task.
   If not, keep the wait open and end the turn.
