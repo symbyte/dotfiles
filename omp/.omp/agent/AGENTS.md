@@ -47,7 +47,9 @@
      rest and list it under **My choices**.
   2. The answer or the result. For a finished task, the result is the
      **Completion list:** that RULES.md "Proof" asks for: each thing the
-     task requires, with its evidence on the same line.
+     task requires, with its evidence on the same line. Keep the whole
+     reply to one screen, about 40 lines. If the detail does not fit,
+     write it to a file and give me its path.
   3. For each decision: what the thing is and where it lives, what it does
      now, the evidence, each option with its cost, and your recommendation.
   4. These labeled lists, each started on a new line with its bold label:
