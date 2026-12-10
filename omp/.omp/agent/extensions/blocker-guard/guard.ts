@@ -1,4 +1,4 @@
-import { mkdir, rename, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import type { TodoBackendChange, TodoBackendDefinition } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/types";
@@ -18,6 +18,7 @@ const blockerWord = /(?<![\p{L}\p{M}\p{N}\p{Pc}])blockers?(?![\p{L}\p{M}\p{N}\p{
 const open = (status: string) => status === "pending" || status === "in_progress";
 const checkDeadlineMs = 7_000;
 const todoPhases = type({ name: "string", tasks: type({ content: "string", status: "'pending' | 'in_progress' | 'completed' | 'abandoned'" }).array() }).array();
+const mirroredWaits = type({ others: type({ item: "string", since: "string" }).array() });
 const askAnswers = type({ "timedOut?": "boolean", answers: type({ question: "string", answer: "string" }).array() });
 const skillArgs = type({ args: "string" });
 const timedOut = "The judge timed out";
@@ -109,17 +110,20 @@ export function createBlockerBackend(createJudge: (ctx: ExtensionContext) => Jud
 		label: "Steven’s blocker guard",
 		description: "Check Steven’s replies before the agent closes a blocker, and mirror open blockers and waits for ticket-watch",
 		async replace(phases, ctx) {
+			const file = join(mirrorDir, `${ctx.sessionManager.getSessionId()}.json`);
+			const now = new Date().toISOString();
+			const previous = await readFile(file, "utf8").then(text => JSON.parse(text), () => undefined);
+			const started = new Map(mirroredWaits.allows(previous) ? previous.others.map(({ item, since }) => [item, since]) : []);
 			const steven: string[] = [];
-			const others: { on: string; item: string }[] = [];
+			const others: { on: string; item: string; since: string }[] = [];
 			for (const { tasks } of phases) {
 				for (const { content, status } of tasks) {
 					if (!open(status)) continue;
 					if (content.startsWith(prefix)) steven.push(content);
 					const on = waitForm.exec(content)?.[1];
-					if (on) others.push({ on: on.trim(), item: content });
+					if (on) others.push({ on: on.trim(), item: content, since: started.get(content) ?? now });
 				}
 			}
-			const file = join(mirrorDir, `${ctx.sessionManager.getSessionId()}.json`);
 			await mkdir(mirrorDir, { recursive: true });
 			await writeFile(`${file}.tmp`, `${JSON.stringify({ steven, others }, null, 2)}\n`);
 			await rename(`${file}.tmp`, file);

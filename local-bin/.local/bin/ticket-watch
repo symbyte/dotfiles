@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+from datetime import datetime
 
 USAGE = """Mark Herdr workspaces whose agent waits on someone other than Steven, and announce when it no longer does.
 
@@ -29,7 +30,13 @@ every hour; nothing runs in the waiting pane itself.
 
 The Goto picker shows pane names and not tokens, so each agent pane of a marked ticket is
 also named "ENG-5678 ⏸ ENG-1234", or "⏸ Daniel" without a ticket. The name clears with the
-mark. Panes this script did not name keep their names."""
+mark. Panes this script did not name keep their names.
+
+The agent checks its own waits only when this script wakes it, so it never polls. A wait has
+news when an ENG id in <who> closes, or when a Linear issue or GitHub pull request linked in
+the item closes or gets a reply from someone else after the wait started. Then this script
+sends the idle agent one prompt with "herdr agent prompt", once for each piece of news. A
+working or blocked agent gets the news at a later run."""
 
 LINEAR_WORKSPACE = "codenta-ai"
 SOURCE = "user:ticket-watch"
@@ -40,9 +47,16 @@ STATE_HOME = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/stat
 MEMORY = STATE_HOME / "ticket-watch.json"
 MIRRORS = STATE_HOME / "omp-blockers"
 TICKET_ID = re.compile(r"\bENG-\d+\b", re.IGNORECASE)
+LINEAR_LINK = re.compile(r"https://linear\.app/[\w-]+/issue/(ENG-\d+)", re.IGNORECASE)
+PR_LINK = re.compile(r"https://github\.com/([\w.-]+/[\w.-]+)/pull/(\d+)")
 BLOCKERS_QUERY = """query($id: String!) { issue(id: $id) {
     inverseRelations(first: 100) { nodes { type issue { identifier state { name type } } } } } }"""
-STATE_QUERY = """query($id: String!) { issue(id: $id) { state { name type } } }"""
+ISSUE_QUERY = """query($id: String!) { issue(id: $id) { state { name type }
+    comments(first: 100) { nodes { createdAt user { isMe displayName } } } } }"""
+WAKE = """ticket-watch found news on waits in your todo list:
+{news}
+Check each one yourself now. If the thing you waited for happened, mark the wait done and go on with the blocked task.
+If it did not, keep the wait open and end the turn. Do not poll."""
 
 
 def ticket_of_branch(branch):
@@ -61,17 +75,65 @@ def split_blockers(relations):
     return open_blockers, closed_blockers
 
 
-def todo_blockers(waits, states):
+def todo_blockers(waits, facts):
     open_blockers, closed_blockers = [], []
     for wait in waits:
         tickets = [ticket.upper() for ticket in TICKET_ID.findall(wait["on"])]
         if not tickets:
             open_blockers.append({"id": wait["on"], "state": "waiting"})
         for ticket in tickets:
-            state = states[ticket]
-            blocker = {"id": ticket, "state": state["state"]}
-            (closed_blockers if state["type"] in CLOSED_STATE_TYPES else open_blockers).append(blocker)
+            blocker = {"id": ticket, "state": facts[ticket]["state"]}
+            (closed_blockers if facts[ticket]["closed"] else open_blockers).append(blocker)
     return open_blockers, closed_blockers
+
+
+def references(wait):
+    tickets = [ticket.upper() for ticket in TICKET_ID.findall(wait["on"])]
+    links = [ticket.upper() for ticket in LINEAR_LINK.findall(wait["item"]) if ticket.upper() not in tickets]
+    links += [f"{repo}#{number}" for repo, number in PR_LINK.findall(wait["item"])]
+    return tickets, links
+
+
+def moment(text):
+    return datetime.fromisoformat(text.replace("Z", "+00:00"))
+
+
+def news_of(wait, facts):
+    tickets, links = references(wait)
+    news = []
+    if tickets and all(facts[ticket]["closed"] for ticket in tickets):
+        news += [f"{ticket} is {facts[ticket]['state']}" for ticket in tickets]
+    for link in links:
+        fact = facts[link]
+        if fact["closed"]:
+            news.append(f"{link} is {fact['state']}")
+            continue
+        since = wait.get("since")
+        newer = [entry for entry in fact["activity"] if since and moment(entry["at"]) > moment(since)]
+        if newer:
+            latest = max(newer, key=lambda entry: moment(entry["at"]))
+            news.append(f"{link} has a new reply from {latest['by']} at {latest['at']}")
+    return "; ".join(news) or None
+
+
+def plan_wakes(agent_panes, facts, woken):
+    prompts, next_woken = {}, {}
+    for pane in agent_panes:
+        lines = []
+        for wait in pane["waits"]:
+            key = f"{pane['session']} {wait['item']}"
+            news = news_of(wait, facts)
+            if news is None:
+                continue
+            if woken.get(key) == news or pane["status"] not in ("idle", "done"):
+                if key in woken:
+                    next_woken[key] = woken[key]
+                continue
+            next_woken[key] = news
+            lines.append(f"- “{wait['item']}”: {news}")
+        if lines:
+            prompts[pane["pane_id"]] = WAKE.format(news="\n".join(lines))
+    return prompts, next_woken
 
 
 def read_mirror(directory, session_path):
@@ -140,6 +202,35 @@ def linear_issue(ticket, query):
     return json.loads(result.stdout)["data"]["issue"]
 
 
+def ticket_fact(ticket):
+    issue = linear_issue(ticket, ISSUE_QUERY)
+    activity = [
+        {"by": comment["user"]["displayName"], "at": comment["createdAt"]}
+        for comment in issue["comments"]["nodes"]
+        if comment["user"] and not comment["user"]["isMe"]
+    ]
+    return {"state": issue["state"]["name"], "closed": issue["state"]["type"] in CLOSED_STATE_TYPES, "activity": activity}
+
+
+def pr_fact(link, me):
+    repo, number = link.split("#")
+    result = subprocess.run(
+        ["gh", "pr", "view", number, "--repo", repo, "--json", "state,comments,reviews"],
+        check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+    )
+    pr = json.loads(result.stdout)
+    activity = [
+        {"by": entry["author"]["login"], "at": entry.get("createdAt") or entry["submittedAt"]}
+        for entry in pr["comments"] + pr["reviews"]
+        if entry["authorAssociation"] != "NONE" and entry["author"]["login"] != me
+    ]
+    return {"state": pr["state"], "closed": pr["state"] in ("MERGED", "CLOSED"), "activity": activity}
+
+
+def session_of(session_path):
+    return Path(session_path).stem.rsplit("_", 1)[-1] if session_path else None
+
+
 def set_token(kind, target, value):
     change = ["--token", f"{TOKEN}={value}"] if value else ["--clear-token", TOKEN]
     herdr(kind, "report-metadata", target, "--source", SOURCE, *change)
@@ -175,22 +266,30 @@ def main():
     next_waits = {}
     tokens = {}
     failed = []
+    facts = {}
+    me = None
     for subject, subject_panes in sorted(panes_by_subject.items()):
         ticket = subject_panes[0]["ticket"]
         waiting_on_steven, waits = False, []
         for pane in subject_panes:
-            steven, others = read_mirror(MIRRORS, (pane.get("agent_session") or {}).get("value"))
+            session_path = (pane.get("agent_session") or {}).get("value")
+            steven, others = read_mirror(MIRRORS, session_path)
+            pane["session"], pane["waits"] = session_of(session_path), others
             waiting_on_steven = waiting_on_steven or steven
             waits += others
         try:
             relation_open, relation_closed = split_blockers(linear_issue(ticket, BLOCKERS_QUERY)["inverseRelations"]["nodes"]) if ticket else ([], [])
-            states = {}
             for wait in waits:
-                for waited in TICKET_ID.findall(wait["on"]):
-                    if waited.upper() not in states:
-                        state = linear_issue(waited.upper(), STATE_QUERY)["state"]
-                        states[waited.upper()] = {"state": state["name"], "type": state["type"]}
-            todo_open, todo_closed = todo_blockers(waits, states)
+                tickets, links = references(wait)
+                for ref in tickets + links:
+                    if ref in facts:
+                        continue
+                    if TICKET_ID.fullmatch(ref):
+                        facts[ref] = ticket_fact(ref)
+                    else:
+                        me = me or subprocess.run(["gh", "api", "user", "--jq", ".login"], check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True).stdout.strip()
+                        facts[ref] = pr_fact(ref, me)
+            todo_open, todo_closed = todo_blockers(waits, facts)
         except (subprocess.CalledProcessError, json.JSONDecodeError, KeyError, TypeError) as error:
             detail = error.stderr.strip() if isinstance(error, subprocess.CalledProcessError) else repr(error)
             print(f"{subject} could not read blockers: {detail}", file=sys.stderr)
@@ -223,8 +322,23 @@ def main():
     for pane, name in sorted(renames.items()):
         print(f"{pane} name {name or 'cleared'}")
 
+    agent_panes = [
+        {"pane_id": pane["pane_id"], "status": pane.get("agent_status"), "session": pane["session"], "waits": pane["waits"]}
+        for pane in panes
+        if pane.get("agent") and pane.get("waits") and pane["subject"] not in failed
+    ]
+    remembered_woken = memory.get("woken", {})
+    prompts, woken = plan_wakes(agent_panes, facts, remembered_woken)
+    failed_sessions = {pane.get("session") for pane in panes if pane["subject"] in failed}
+    woken |= {key: news for key, news in remembered_woken.items() if key.split(" ", 1)[0] in failed_sessions}
+    for pane, text in sorted(prompts.items()):
+        print(f"{pane} wake: {text.splitlines()[1]}")
+
     if dry_run:
         return 1 if failed else 0
+
+    for pane, text in prompts.items():
+        herdr("agent", "prompt", pane, text)
 
     for pane, name in renames.items():
         herdr("pane", "rename", pane, *([name] if name else ["--clear"]))
@@ -243,7 +357,7 @@ def main():
         set_token("workspace", workspace, tokens.get(next(iter(subjects))) if len(subjects) == 1 else None)
 
     MEMORY.parent.mkdir(parents=True, exist_ok=True)
-    MEMORY.write_text(json.dumps({"waits": next_waits, "pane_names": pane_names}, indent=2, sort_keys=True) + "\n")
+    MEMORY.write_text(json.dumps({"waits": next_waits, "pane_names": pane_names, "woken": woken}, indent=2, sort_keys=True) + "\n")
     return 1 if failed else 0
 
 

@@ -12,6 +12,8 @@ decide = WATCH["decide"]
 plan_renames = WATCH["plan_renames"]
 todo_blockers = WATCH["todo_blockers"]
 read_mirror = WATCH["read_mirror"]
+news_of = WATCH["news_of"]
+plan_wakes = WATCH["plan_wakes"]
 
 
 def relation(kind, identifier, state_type, state_name="Some State"):
@@ -97,15 +99,19 @@ class DecideTest(unittest.TestCase):
         self.assertEqual(decide(OPEN, [], {"notified": False}, working=False, waiting_on_steven=False), ("⏸ ENG-6062", False, {"notified": False}))
 
 
-def wait(on):
-    return {"on": on, "item": f"⏸ Waiting on {on}: something. Blocks: Work"}
+def wait(on, item=None, since="2026-12-10T12:00:00.000Z"):
+    return {"on": on, "item": item or f"⏸ Waiting on {on}: something. Blocks: Work", "since": since}
+
+
+def fact(state, closed=False, activity=()):
+    return {"state": state, "closed": closed, "activity": list(activity)}
 
 
 class TodoBlockersTest(unittest.TestCase):
     def test_a_wait_on_a_ticket_follows_the_ticket_state_on_linear(self):
-        states = {"ENG-6062": {"state": "Assigned", "type": "unstarted"}, "ENG-5994": {"state": "Verified in Dev", "type": "completed"}}
+        facts = {"ENG-6062": fact("Assigned"), "ENG-5994": fact("Verified in Dev", closed=True)}
         self.assertEqual(
-            todo_blockers([wait("ENG-6062"), wait("ENG-5994")], states),
+            todo_blockers([wait("ENG-6062"), wait("ENG-5994")], facts),
             ([{"id": "ENG-6062", "state": "Assigned"}], [{"id": "ENG-5994", "state": "Verified in Dev"}]),
         )
 
@@ -113,11 +119,82 @@ class TodoBlockersTest(unittest.TestCase):
         self.assertEqual(todo_blockers([wait("Daniel")], {}), ([{"id": "Daniel", "state": "waiting"}], []))
 
     def test_a_wait_naming_two_tickets_waits_on_each(self):
-        states = {"ENG-6062": {"state": "Assigned", "type": "unstarted"}, "ENG-6063": {"state": "Canceled", "type": "canceled"}}
+        facts = {"ENG-6062": fact("Assigned"), "ENG-6063": fact("Canceled", closed=True)}
         self.assertEqual(
-            todo_blockers([wait("ENG-6062 and ENG-6063")], states),
+            todo_blockers([wait("ENG-6062 and ENG-6063")], facts),
             ([{"id": "ENG-6062", "state": "Assigned"}], [{"id": "ENG-6063", "state": "Canceled"}]),
         )
+
+
+DANIEL_LINK = "⏸ Waiting on Daniel: his reply on https://linear.app/codenta-ai/issue/ENG-5788/prep-seat#comment-fd42. Blocks: Work"
+PR_LINK = "⏸ Waiting on Dave: a review of https://github.com/codenta-ai/codenta-web/pull/7812. Blocks: Work"
+PR = "codenta-ai/codenta-web#7812"
+
+
+class NewsOfTest(unittest.TestCase):
+    def test_a_closed_ticket_in_the_wait_is_news(self):
+        self.assertEqual(news_of(wait("ENG-5994"), {"ENG-5994": fact("Verified in Dev", closed=True)}), "ENG-5994 is Verified in Dev")
+
+    def test_comments_on_an_awaited_ticket_are_not_news_until_it_closes(self):
+        facts = {"ENG-6062": fact("Assigned", activity=[{"by": "dave", "at": "2026-12-10T13:00:00Z"}])}
+        self.assertIsNone(news_of(wait("ENG-6062"), facts))
+
+    def test_a_reply_after_the_wait_started_on_a_linked_ticket_is_news(self):
+        facts = {"ENG-5788": fact("Assigned", activity=[
+            {"by": "daniel_shimunov", "at": "2026-12-10T11:00:00.000Z"},
+            {"by": "daniel_shimunov", "at": "2026-12-10T13:30:00.000Z"},
+        ])}
+        self.assertEqual(news_of(wait("Daniel", DANIEL_LINK), facts), "ENG-5788 has a new reply from daniel_shimunov at 2026-12-10T13:30:00.000Z")
+
+    def test_a_reply_from_before_the_wait_started_is_not_news(self):
+        facts = {"ENG-5788": fact("Assigned", activity=[{"by": "daniel_shimunov", "at": "2026-12-10T11:59:59Z"}])}
+        self.assertIsNone(news_of(wait("Daniel", DANIEL_LINK), facts))
+
+    def test_a_merged_linked_pull_request_is_news(self):
+        self.assertEqual(news_of(wait("Dave", PR_LINK), {PR: fact("MERGED", closed=True)}), f"{PR} is MERGED")
+
+    def test_a_review_after_the_wait_started_on_a_linked_pull_request_is_news(self):
+        facts = {PR: fact("OPEN", activity=[{"by": "daveminer", "at": "2026-12-10T12:00:01Z"}])}
+        self.assertEqual(news_of(wait("Dave", PR_LINK), facts), f"{PR} has a new reply from daveminer at 2026-12-10T12:00:01Z")
+
+    def test_a_wait_without_a_start_time_reports_only_closed_links(self):
+        facts = {"ENG-5788": fact("Assigned", activity=[{"by": "daniel_shimunov", "at": "2026-12-10T13:30:00Z"}])}
+        self.assertIsNone(news_of(wait("Daniel", DANIEL_LINK, since=None), facts))
+
+
+def pane(status, waits, pane_id="w1:p1", session="01a2"):
+    return {"pane_id": pane_id, "status": status, "session": session, "waits": waits}
+
+
+CLOSED_FACTS = {"ENG-5994": fact("Verified in Dev", closed=True)}
+
+
+class PlanWakesTest(unittest.TestCase):
+    def test_an_idle_agent_with_news_is_woken_once(self):
+        prompts, woken = plan_wakes([pane("idle", [wait("ENG-5994")])], CLOSED_FACTS, {})
+        self.assertEqual(list(prompts), ["w1:p1"])
+        self.assertIn("⏸ Waiting on ENG-5994: something. Blocks: Work", prompts["w1:p1"])
+        self.assertIn("ENG-5994 is Verified in Dev", prompts["w1:p1"])
+        self.assertEqual(plan_wakes([pane("done", [wait("ENG-5994")])], CLOSED_FACTS, woken), ({}, woken))
+
+    def test_a_busy_agent_is_not_woken_and_gets_the_news_later(self):
+        for status in ["working", "blocked"]:
+            with self.subTest(status=status):
+                self.assertEqual(plan_wakes([pane(status, [wait("ENG-5994")])], CLOSED_FACTS, {}), ({}, {}))
+
+    def test_new_news_on_the_same_wait_wakes_the_agent_again(self):
+        def facts(at):
+            return {"ENG-5788": fact("Assigned", activity=[{"by": "daniel_shimunov", "at": at}])}
+        _, woken = plan_wakes([pane("idle", [wait("Daniel", DANIEL_LINK)])], facts("2026-12-10T13:00:00Z"), {})
+        prompts, _ = plan_wakes([pane("idle", [wait("Daniel", DANIEL_LINK)])], facts("2026-12-10T14:00:00Z"), woken)
+        self.assertIn("2026-12-10T14:00:00Z", prompts["w1:p1"])
+
+    def test_a_wait_without_news_wakes_nobody(self):
+        self.assertEqual(plan_wakes([pane("idle", [wait("ENG-6062")])], {"ENG-6062": fact("Assigned")}, {}), ({}, {}))
+
+    def test_closed_waits_leave_the_memory(self):
+        _, woken = plan_wakes([pane("idle", [wait("ENG-5994")])], CLOSED_FACTS, {})
+        self.assertEqual(plan_wakes([pane("idle", [])], CLOSED_FACTS, woken), ({}, {}))
 
 
 class ReadMirrorTest(unittest.TestCase):

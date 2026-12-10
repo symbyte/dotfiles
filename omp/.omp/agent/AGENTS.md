@@ -87,14 +87,24 @@
 - If work waits on someone other than me, add it to the todo list as a
   wait: another ticket, a review, or a reply from a person. Write it as
   `⏸ Waiting on <who>: <what you wait for>. Blocks: <exact text of the
-  blocked task>`. For a ticket, write its ENG id as `<who>`, so
-  `ticket-watch` can follow its state on Linear. Put it before the blocked
-  task, as for a blocker.
+  blocked task>`. For a ticket, write its ENG id as `<who>`. For a reply
+  or a review, put the link to the Linear issue or GitHub pull request
+  where it will come in the item. Put the wait before the blocked task, as
+  for a blocker.
+- Never check a wait yourself with a timer, a sleep loop, a background job
+  or `wait`: Herdr then shows the session as working. End the turn instead.
+  `ticket-watch` checks every wait from cron each hour. It wakes you with a
+  prompt when an ENG id in `<who>` closes, or when a linked issue or pull
+  request closes or gets a reply from someone else.
+- When `ticket-watch` wakes you, check the news yourself. If the thing you
+  waited for happened, mark the wait done and go on with the blocked task.
+  If not, keep the wait open and end the turn.
+- `ticket-watch` cannot see a wait without an ENG id or a link, such as a
+  Slack message. Such a wait waits until I come back.
 - A wait is not a question for me. If you need my decision as well, add a
   `🔴 Blocker for Steven` for it. While a blocker for me is open, Herdr
   shows no wait mark for the session.
-- Mark a wait done when you see the thing happen yourself: the ticket closed
-  or the reply came. Remove it when I say that it does not apply.
+- Remove a wait when I say that it does not apply.
 
 ## Linear access
 

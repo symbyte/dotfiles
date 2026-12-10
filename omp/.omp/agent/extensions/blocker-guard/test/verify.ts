@@ -288,12 +288,21 @@ const cases = {
 			const backend = createBlockerBackend(() => async () => verdict("ANSWERED"), dir);
 			const context = { sessionManager: { getSessionId: () => "01a2-session" } } as ExtensionContext;
 			const file = join(dir, "01a2-session.json");
+			const before = new Date().toISOString();
 			await backend.replace([
 				{ name: "Work", tasks: [task(license), task(ticketWait, "in_progress"), task("Regular")] },
 				{ name: "Later", tasks: [task(replyWait, "completed"), task(migration, "abandoned")] },
 			], context);
-			assert.deepEqual(JSON.parse(await readFile(file, "utf8")), { steven: [license], others: [{ on: "ENG-6062", item: ticketWait }] }, "Only open blockers and waits are mirrored, each in its kind");
-			await backend.replace(phases(task(ticketWait, "completed")), context);
+			const first = JSON.parse(await readFile(file, "utf8"));
+			const since = first.others[0]?.since;
+			assert.deepEqual(first, { steven: [license], others: [{ on: "ENG-6062", item: ticketWait, since }] }, "Only open blockers and waits are mirrored, each in its kind");
+			assert.ok(since >= before && since <= new Date().toISOString(), "A new wait records when it started");
+			await Bun.sleep(5);
+			await backend.replace(phases(task(ticketWait, "in_progress"), task(replyWait)), context);
+			const second = JSON.parse(await readFile(file, "utf8"));
+			assert.equal(second.others[0].since, since, "A wait keeps its start time while it stays open");
+			assert.ok(second.others[1].since > since, "A wait added later gets its own start time");
+			await backend.replace(phases(task(ticketWait, "completed"), task(replyWait, "completed")), context);
 			assert.deepEqual(JSON.parse(await readFile(file, "utf8")), { steven: [], others: [] }, "Closing the last wait empties the mirror");
 		} finally {
 			await rm(dir, { recursive: true, force: true });
