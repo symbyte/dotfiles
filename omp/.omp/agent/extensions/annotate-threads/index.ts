@@ -9,7 +9,8 @@ import { decodeInput } from "@oh-my-pi/pi-tui/driver/input/decoder";
 import { decodeKey } from "@oh-my-pi/pi-tui/driver/input/keys";
 import { jsx } from "@oh-my-pi/pi-tui/jsx-runtime";
 import { widgetKeyMatches } from "@oh-my-pi/pi-tui/term/keymap";
-import { paintNode, staticEnvironment } from "@oh-my-pi/pi-tui/term/paint";
+import { paintNode, releasePaintCache, staticEnvironment } from "@oh-my-pi/pi-tui/term/paint";
+import { lastLayout } from "@oh-my-pi/pi-tui/term/painters/editor";
 import { widgetContext } from "@oh-my-pi/pi-tui/term/widgets";
 import { fieldWidget } from "@oh-my-pi/pi-tui/term/widgets/editor";
 import { renderMarkdownFrame } from "@oh-my-pi/pi-tui/text/markdown/render";
@@ -91,6 +92,8 @@ const wholeReply = "(the whole reply)";
 const sendConclusionsLabel = "Send conclusions";
 const abandonLabel = "Abandon threads";
 const scrollHint = "↑/↓  PageUp/PageDown  Home/End";
+const minimumEditorRows = 3;
+const minimumThreadBodyRows = 3;
 
 function cleanViewText(text: string) {
 	return replaceTabs(sanitizeText(text));
@@ -135,17 +138,17 @@ async function showThreadHistory(
 			done(undefined);
 		};
 		const markdown = (text: string, width: number) => markdownRows(text, width, theme);
-		function layout(width: number, height: number, thread: Thread, editorHeight: number, instructions: string): HistoryLayout {
+		function layout(width: number, height: number, thread: Thread, editorHeight: number, instructions: string, editorFooter?: string[]): HistoryLayout {
 			const index = history.index;
 			const turn = history.running;
 			const running = turn !== undefined;
 			const { notice } = history;
-			const footer = progress ? [theme.fg("dim", truncate(instructions, width))] : wrap(instructions, width);
+			const footer = editorFooter ?? (progress ? [theme.fg("dim", truncate(instructions, width))] : wrap(instructions, width));
 			const title = review === undefined ? `Thread ${index + 1} of ${total} · ${thread.status}` : sendConclusionsLabel;
 			const header = [theme.style("strong", theme.fg("accent", truncate(title, width)))];
 			if (notice) footer.unshift(theme.fg(notice.color, truncate(cleanViewText(notice.text.replace(/\s+/g, " ")).trim(), width)));
 			if (review !== undefined) {
-				footer.length = Math.min(footer.length, Math.max(0, height - editorHeight));
+				footer.length = Math.min(footer.length, Math.max(0, height - editorHeight - (editorHeight ? 1 : 0)));
 				if (!editorHeight && height - footer.length >= 3) footer.push(theme.fg("dim", truncate(scrollHint, width)));
 				if (height - editorHeight <= footer.length) header.length = 0;
 				return { width, height, index, thread, running, editorHeight, instructions, notice, review, header,
@@ -155,8 +158,10 @@ async function showThreadHistory(
 				...markdown(`Quote: ${thread.quote ?? wholeReply}`, width),
 				...wrap(cleanViewText(`Note: ${thread.note}`), width),
 			];
-			footer.length = Math.min(footer.length, Math.max(0, height - editorHeight - 2));
-			const pinAnnotation = annotation.length * 2 <= height - footer.length - editorHeight - 2;
+			footer.length = Math.min(footer.length, Math.max(0, height - editorHeight - (editorHeight ? 1 : 2)));
+			const available = height - footer.length - editorHeight - 2;
+			const pinAnnotation = annotation.length * 2 <= available
+				&& (!editorHeight || available - annotation.length >= minimumThreadBodyRows);
 			const body: string[] = pinAnnotation ? [] : annotation;
 			if (pinAnnotation) header.push(...annotation, "");
 			else body.push("");
@@ -206,7 +211,7 @@ async function showThreadHistory(
 				prompt: "> ",
 				text: () => draft().text,
 				cursor: () => draft().cursor,
-				maxLines: 3,
+				maxLines: Number.POSITIVE_INFINITY,
 				term: { caretGlyph: "▏", caretOverflow: 1 },
 				onEdit: ({ from, to, text, cursor }) => {
 					const current = draft().text;
@@ -214,12 +219,25 @@ async function showThreadHistory(
 				},
 			});
 			const env = staticEnvironment(theme);
-			const input = widgetContext([node], { focus: () => {}, pageRows: 3 });
+			const nodes = [node];
+			const focus = () => {};
+			let input = widgetContext(nodes, { focus, pageRows: minimumEditorRows });
+			let paintedWidth: number | undefined;
 			return {
 				label,
 				finish,
 				text: () => draft().text,
-				rows: (width: number, height: number) => paintNode(env, node, width, height).rows,
+				render(width: number, cap: number) {
+					if (paintedWidth !== width) {
+						releasePaintCache(node);
+						paintedWidth = width;
+					}
+					const rows = cap > 0 ? paintNode(env, node, width, cap).rows : [];
+					const height = Math.min(cap, Math.max(minimumEditorRows, rows.length));
+					if (input.pageRows !== height) input = widgetContext(nodes, { focus, pageRows: height });
+					return { rows, height };
+				},
+				overflows: () => lastLayout(node).length > input.pageRows,
 				key: (key: NonNullable<ReturnType<typeof decodeKey>>) => fieldWidget.key?.(node, key, input),
 				paste: (data: string) => {
 					const event = decodeInput(data)[0];
@@ -302,12 +320,16 @@ async function showThreadHistory(
 						: thread.status === "pending" ? "Esc close"
 						: "r reply · d conclude · Esc close");
 				if (cached && cached.index !== history.index) scrollTop = undefined;
-				const input = editor?.rows(width, Math.max(1, height - 3));
-				const editorHeight = input?.length ?? 0;
+				const editorFooter = editor && wrap(instructions, width);
+				const reserved = editorFooter ? 1 + editorFooter.length + Number(!!history.notice)
+					+ (review === undefined ? minimumThreadBodyRows : 0) : 0;
+				const editorCap = Math.min(Math.max(0, height - 2), Math.max(minimumEditorRows, height - reserved));
+				const input = editor?.render(width, editorCap);
+				const editorHeight = input?.height ?? 0;
 				if (cached?.width !== width || cached.height !== height || cached.thread !== thread || cached.running !== running
 					|| cached.index !== history.index || cached.editorHeight !== editorHeight
 					|| cached.instructions !== instructions || cached.notice !== history.notice || cached.review !== review) {
-					cached = layout(width, height, thread, editorHeight, instructions);
+					cached = layout(width, height, thread, editorHeight, instructions, editorFooter);
 				}
 				const { header, body, footer, pageSize } = cached;
 				const live = history.running ? liveRows(history.running, width) : undefined;
@@ -316,7 +338,10 @@ async function showThreadHistory(
 				const rows = [...header];
 				for (let at = start; at < start + pageSize; at++) rows.push(body[at] ?? live?.[at - body.length] ?? "");
 				rows.push(...footer);
-				if (input) rows.push(...input);
+				if (input) {
+					rows.push(...input.rows);
+					for (let at = input.rows.length; at < input.height; at++) rows.push("");
+				}
 				return rows;
 			},
 			handleInput(data: string) {
@@ -326,7 +351,7 @@ async function showThreadHistory(
 				}
 				const key = decodeKey(data, { backspaceIsCtrl: false });
 				if (!key || key.kind === "release") return;
-				if (editor && key.id !== "pageUp" && key.id !== "pageDown") {
+				if (editor && ((key.id !== "pageUp" && key.id !== "pageDown") || editor.overflows())) {
 					if (widgetKeyMatches(key, "select.cancel")) closeEditor();
 					else if (getKeybindings().matches(key, "tui.input.submit")) {
 						const text = editor.text();

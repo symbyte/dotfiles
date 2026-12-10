@@ -27,6 +27,7 @@ type Entry = EntryData & { id: string; parentId: string | null };
 type HistoryView = {
 	screen(): string | undefined;
 	press(key: string): void;
+	resize(columns: number, rows: number): void;
 	waitFor(expected: RegExp | "closed"): Promise<string>;
 };
 type StreamView = Pick<HistoryView, "screen" | "press"> & {
@@ -215,11 +216,14 @@ function harness(artifacts: string, tree = session(), scenario: Scenario = {}) {
 				let closed = false;
 				let ready = false;
 				let screen = "";
+				let columns = 100;
+				let rows = scenario.rows ?? 80;
 				let driving: Promise<void> | undefined;
 				let onFrame: (() => void) | undefined;
 				const frame: HistoryView = {
 					screen: () => closed ? undefined : screen,
 					press(key) { if (!closed) view.handleInput(key); render(); },
+					resize(width, height) { columns = width; rows = height; render(); },
 					async waitFor(expected) {
 						const matches = () => expected === "closed" ? closed : !closed && expected.test(screen);
 						if (matches()) return screen;
@@ -236,7 +240,7 @@ function harness(artifacts: string, tree = session(), scenario: Scenario = {}) {
 				};
 				function render() {
 					if (closed) return;
-					screen = view.render(100).map(row => Bun.stripANSI(row).trimEnd()).join("\n");
+					screen = view.render(columns).map(row => Bun.stripANSI(row).trimEnd()).join("\n");
 					onFrame?.();
 					if (ready || screen.includes("running · Esc close view")) return;
 					ready = true;
@@ -253,7 +257,7 @@ function harness(artifacts: string, tree = session(), scenario: Scenario = {}) {
 						}
 					});
 				}
-				const ui = { size: () => ({ columns: 100, rows: scenario.rows ?? 80 }), requestRender: render, suspend: async <T>(run: () => T) => run() };
+				const ui = { size: () => ({ columns, rows }), requestRender: render, suspend: async <T>(run: () => T) => run() };
 				const view = factory(ui, currentTheme(), new KeybindingsManager(scenario.keybindings), value => {
 					closed = true;
 					view.dispose?.();
@@ -735,6 +739,106 @@ export default async function verifyAnnotateThreads(): Promise<void> {
 			});
 			await finish.command("done");
 			assert.equal((await readState(dir)).threads[0].conclusion, "Updated conclusion");
+		});
+
+		const draftRows = Array.from({ length: 30 }, (_, index) => `Draft row ${String(index + 1).padStart(2, "0")}.`);
+		const conclusionLabel = /Conclusion for thread 1 · Enter save/;
+		const editorRows = (frame: string, label: RegExp) => {
+			const rows = frame.split("\n");
+			const labelIndex = rows.findIndex(row => label.test(row));
+			assert.ok(labelIndex >= 0, `No editor label matched ${label}:\n${frame}`);
+			return rows.slice(labelIndex + 1);
+		};
+		const draftText = (rows: string[]) => rows.map(row => row.trim().replace(/^> /, "").replace(/▏$/, ""));
+
+		await check("a 12-line draft fits in one frame, and review edits can fill the body", async () => {
+			const draft = draftRows.slice(0, 12);
+			const reviewDraft = [`Conclusion: ${draft[0]}`, ...draft.slice(1)];
+			const run = harness(join(root, "fit-conclusion-editor"), session(), {
+				rows: 40,
+				open: async () => feedback(notes.slice(0, 1)),
+				draft: () => draft.join("\n"),
+				async view(view) {
+					view.press("d");
+					const frame = await view.waitFor(conclusionLabel);
+					assert.deepEqual(draftText(editorRows(frame, conclusionLabel)), draft);
+					view.press("\r");
+					await view.waitFor(/Enter send · e edit · Esc back/);
+					view.press("e");
+					try {
+						const editLabel = /Edit conclusions · Enter save/;
+						const full = editorRows(view.screen() ?? "", editLabel);
+						assert.deepEqual(draftText(full.slice(-12)), reviewDraft);
+						view.resize(100, 14);
+						const compact = view.screen() ?? "";
+						assert.match(compact, /^Send conclusions\nEdit conclusions · Enter save/);
+						assert.deepEqual(draftText(editorRows(compact, editLabel)), reviewDraft);
+					} finally {
+						view.press("\x1b");
+					}
+				},
+			});
+			await run.command();
+		});
+
+		await check("a tall conclusion leaves three log rows and pages by the resized editor height", async () => {
+			const run = harness(join(root, "cap-conclusion-editor"), session(), {
+				rows: 14,
+				open: async () => feedback(),
+				draft: () => draftRows.join("\n"),
+				respond: () => [{ role: "assistant", content: [{ type: "text", text: "Log first.\nLog second.\nLog third." }] }],
+				async view(view) {
+					view.press("d");
+					const frame = await view.waitFor(conclusionLabel);
+					assert.match(frame, /^Thread 1 of 2 · open\nLog first\.\nLog second\.\nLog third\.\nConclusion for thread 1/);
+					const bottom = editorRows(frame, conclusionLabel);
+					assert.deepEqual(draftText(bottom), draftRows.slice(-9));
+					assert.match(bottom.at(-1) ?? "", /Draft row 30\.▏$/);
+					view.press("\x1b[5~");
+					assert.match(editorRows(view.screen() ?? "", conclusionLabel).join("\n"), /Draft row 22\.▏/);
+					view.press("\x1b[6~");
+					assert.deepEqual(editorRows(view.screen() ?? "", conclusionLabel), bottom);
+					view.resize(100, 20);
+					assert.deepEqual(draftText(editorRows(view.screen() ?? "", conclusionLabel)), draftRows.slice(-15));
+					view.press("\x1b[5~");
+					assert.match(editorRows(view.screen() ?? "", conclusionLabel).join("\n"), /Draft row 16\.▏/);
+				},
+			});
+			await run.command();
+		});
+
+		await check("a short reply leaves the log visible and grows as text wraps or the window narrows", async () => {
+			const replyLabel = /Reply to thread 1 · Enter send/;
+			const run = harness(join(root, "grow-reply-editor"), session(), {
+				rows: 14,
+				open: async () => feedback(),
+				view(view) {
+					view.press("r");
+					for (const key of "Short reply.") view.press(key);
+					const short = view.screen() ?? "";
+					assert.match(short, /Agent\nAnswer to: Annotation thread 1 of 2/);
+					assert.deepEqual(draftText(editorRows(short, replyLabel)), ["Short reply.", "", ""]);
+					const long = " word".repeat(70);
+					view.press(`\x1b[200~${long}\x1b[201~`);
+					const grown = draftText(editorRows(view.screen() ?? "", replyLabel));
+					assert.equal(grown.length, 4);
+					assert.equal(grown.join(" "), `Short reply.${long}`);
+					view.resize(44, 14);
+					const narrow = (view.screen() ?? "").split("\n");
+					assert.equal(narrow[0], "Thread 1 of 2 · open");
+					assert.match(narrow.slice(1, 4).join("\n"), /Agent[\s\S]*Answer to:/);
+					assert.match(narrow[4] ?? "", /^Reply to thread 1 · Enter send/);
+					assert.match(narrow[5] ?? "", /Esc cancel/);
+					assert.equal(narrow.slice(6).length, 8);
+					assert.match(narrow.at(-1) ?? "", /word▏$/);
+					view.resize(100, 14);
+					const wide = view.screen() ?? "";
+					assert.deepEqual(draftText(editorRows(wide, replyLabel)), grown);
+					view.press("\x1b[5~");
+					assert.equal(view.screen(), wide, "the reply fits again and PageUp does not move its cursor");
+				},
+			});
+			await run.command();
 		});
 
 		await check("d drafts and saves inside the same view, then starts the next pending thread", async () => {
