@@ -51,6 +51,10 @@
   .diagram { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 16px; overflow-x: auto; }
   .diagram .mermaid { display: flex; justify-content: center; }
   .legend { display: flex; gap: 10px; flex-wrap: wrap; margin: 10px 0 0; font-size: 13px; color: var(--muted); }
+  .swatch { display: inline-block; padding: 3px 12px; border: 1px solid; font-size: 13px; }
+  .swatch.change { background: #fef3c7; border: 3px solid #d97706; color: #78350f; }
+  .swatch.touch { background: #dbeafe; border-color: #2563eb; color: #1e3a8a; }
+  .swatch.context { background: #f1f5f9; border-color: #64748b; color: #334155; }
   table { width: 100%; border-collapse: collapse; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; overflow: hidden; }
   th, td { text-align: left; padding: 10px 12px; border-bottom: 1px solid var(--border); vertical-align: top; }
   th { font-size: 12px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); }
@@ -131,9 +135,9 @@ flowchart LR
   class worker context
   classDef change fill:#fef3c7,stroke:#d97706,stroke-width:3px,color:#78350f
   classDef touch fill:#dbeafe,stroke:#2563eb,color:#1e3a8a
-  classDef context fill:#f1f5f9,stroke:#94a3b8,color:#334155
+  classDef context fill:#f1f5f9,stroke:#64748b,color:#334155
       </pre>
-      <div class="legend"><span class="badge change">Changes</span><span class="badge touch">Touched or read</span><span class="badge context">Context only</span></div>
+      <div class="legend"><span class="swatch change">Changes</span><span class="swatch touch">Touched or read</span><span class="swatch context">Context only</span></div>
     </div>
 
     <h3 class="subhead">The parts</h3>
