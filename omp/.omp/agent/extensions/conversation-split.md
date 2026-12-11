@@ -19,7 +19,7 @@ OMP loads these extensions from `~/.omp/agent/extensions/`. Restart OMP after a 
 
 Alt+PageUp and Alt+PageDown remain OMP's prompt navigation keys. The split does not take any pane key that OMP reports is already bound. Use the wheel if your terminal does not send the key or the key is already bound. Hold Shift and drag for native text selection.
 
-The panes start at equal widths and scroll separately. The divider position survives resizing and toggling within the same OMP run. If an open split shrinks below 40 columns, it shows activity and the editor at full width until there is room again.
+The conversation pane starts at 75% of the width beside the divider. The panes scroll separately. The divider position survives resizing and toggling within the same OMP run. If an open split shrinks below 40 columns, it shows activity and the editor at full width until there is room again.
 
 The split paints OMP's transcript nodes as a full-screen layer below overlays. It intercepts pane input through OMP's interactive shell. The split uses the alternate screen; close it to return to the full-width transcript and native scrollback. If the extension cannot find the interactive shell, it logs a warning and notifies you; the regular transcript still works.
 

@@ -142,6 +142,11 @@ function verifySplit(pi: ExtensionAPI) {
 			return rows.map(stripVTControlCharacters);
 		};
 		const rows = draw().map(row => row.split("│"));
+		assert.deepEqual(
+			[rows[0][0].length, rows[0][1].length],
+			[25, 74],
+			"the conversation pane starts at 75% of the 99 columns beside the divider",
+		);
 		const sides = labels.map(label => rows.flatMap(row => row.flatMap((side, index) => side.includes(label) ? [index] : [])));
 		assert.deepEqual(sides, [[1], [1], [0]], "pending and complete charts appear only in the conversation pane");
 		assert.deepEqual(notices, ["Conversation split could not find OMP's interactive shell. The regular transcript is still available."]);

@@ -53,6 +53,7 @@ type Split = {
 const ROLE = "omp.conversation-split";
 const installed: unique symbol = Symbol.for("omp.conversation-split.installed");
 const MIN_COLUMNS = 40;
+const CONVERSATION_SHARE = 0.75;
 const WHEEL_ROWS = 3;
 const RESET = "\x1b[0m";
 const NO_OFFSETS = { activity: 0, conversation: 0 } as const;
@@ -147,7 +148,7 @@ function paneView(block: UiNode, side: Side): UiNode | undefined {
 function activityWidth(columns: number, preferred: number | undefined): number {
 	const available = columns - 1;
 	const minimum = Math.min(20, Math.floor(available / 2));
-	return Math.max(minimum, Math.min(available - minimum, preferred ?? Math.floor(available / 2)));
+	return Math.max(minimum, Math.min(available - minimum, preferred ?? available - Math.round(available * CONVERSATION_SHARE)));
 }
 
 function layoutWidth(split: Split, columns: number): number {
