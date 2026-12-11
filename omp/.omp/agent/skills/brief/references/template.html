@@ -10,12 +10,14 @@
     --change: #d97706; --change-soft: #fef3c7; --touch: #2563eb; --touch-soft: #dbeafe;
     --context: #64748b; --context-soft: #f1f5f9; --ok: #059669; --ok-soft: #d1fae5;
     --warn: #dc2626; --warn-soft: #fee2e2;
+    --change-ink: #78350f; --touch-ink: #1e3a8a; --context-ink: #334155; --ok-ink: #065f46; --warn-ink: #991b1b;
   }
   @media (prefers-color-scheme: dark) {
     :root {
       --bg: #0b1120; --surface: #111827; --fg: #e5e7eb; --muted: #94a3b8; --border: #1f2937;
       --change-soft: #451a03; --touch-soft: #172554; --context-soft: #1e293b;
       --ok-soft: #052e16; --warn-soft: #450a0a;
+      --change-ink: #fcd34d; --touch-ink: #93c5fd; --context-ink: #cbd5e1; --ok-ink: #6ee7b7; --warn-ink: #fca5a5;
     }
   }
   * { box-sizing: border-box; }
@@ -34,11 +36,11 @@
   nav a { text-decoration: none; color: var(--fg); padding: 4px 10px; border-radius: 999px; border: 1px solid var(--border); font-size: 13px; }
   .chips { display: flex; gap: 8px; flex-wrap: wrap; }
   .chip, .badge { display: inline-block; padding: 2px 10px; border-radius: 999px; font-size: 12px; font-weight: 600; border: 1px solid var(--border); background: var(--surface); }
-  .badge.change { background: var(--change-soft); color: var(--change); border-color: var(--change); }
-  .badge.touch { background: var(--touch-soft); color: var(--touch); border-color: var(--touch); }
-  .badge.context { background: var(--context-soft); color: var(--context); }
-  .badge.ok { background: var(--ok-soft); color: var(--ok); border-color: var(--ok); }
-  .badge.warn { background: var(--warn-soft); color: var(--warn); border-color: var(--warn); }
+  .badge.change { background: var(--change-soft); color: var(--change-ink); border-color: var(--change); }
+  .badge.touch { background: var(--touch-soft); color: var(--touch-ink); border-color: var(--touch); }
+  .badge.context { background: var(--context-soft); color: var(--context-ink); border-color: var(--context); }
+  .badge.ok { background: var(--ok-soft); color: var(--ok-ink); border-color: var(--ok); }
+  .badge.warn { background: var(--warn-soft); color: var(--warn-ink); border-color: var(--warn); }
   .grid { display: grid; gap: 14px; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); }
   .card { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 16px 18px; }
   .card.change { border-top: 4px solid var(--change); }
