@@ -87,7 +87,13 @@ command = "exec lazygit"
 [[keys.command]]
 key = "alt+shift+l"
 type = "pane"
-command = 'LESSSECURE=1 LESSSECURE_ALLOW= LESS= LESSOPEN= LESSCLOSE= exec less -M +G -- "$HOME/.cache/ticket-watch.log"'
+command = '''
+log="$HOME/.cache/ticket-watch.log"
+mkdir -p "$HOME/.cache" || exit
+printf '%s\n' 'TicketWatch: the log opens when the check ends.'
+"$HOME/.local/bin/ticket-watch" --scheduled >>"$log" 2>&1
+LESSSECURE=1 LESSSECURE_ALLOW= LESS= LESSOPEN= LESSCLOSE= exec less -M +G -- "$log"
+'''
 
 [[keys.command]]
 key = "alt+v"
